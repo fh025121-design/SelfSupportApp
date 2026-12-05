@@ -795,6 +795,63 @@ button:disabled {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.tomorrow-prep-subject-table-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.tomorrow-prep-subject-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+  font-size: 0.78rem;
+  line-height: 1.2;
+}
+
+.tomorrow-prep-subject-table thead th,
+.tomorrow-prep-subject-table tbody th,
+.tomorrow-prep-subject-table tbody td {
+  padding: 6px 4px;
+  border: 1px solid var(--line);
+  text-align: center;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.tomorrow-prep-subject-table thead th {
+  background: #f4f7fb;
+  font-size: 0.74rem;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.tomorrow-prep-subject-table tbody th {
+  text-align: left;
+  color: var(--ink);
+  font-weight: 800;
+  background: #fbfdff;
+}
+
+.tomorrow-prep-check-cell {
+  width: 22%;
+}
+
+.tomorrow-prep-check-cell input[type="checkbox"] {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 auto;
+}
+
+.tomorrow-prep-subject-header,
+.tomorrow-prep-subject-name {
+  width: 34%;
+}
+
 .option-item {
   display: flex;
   align-items: center;

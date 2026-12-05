@@ -8448,23 +8448,48 @@ function renderTomorrowPrepFinalCheckScreen() {
     ? '<p class="helper">授業はありません。</p>'
     : scheduleItems.map((subject) => {
       const subjectKey = `subject:${subject}`;
-      const itemInputs = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
+      const cellInputs = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
         const itemKey = `${subjectKey}:${label}`;
         const checked = Boolean(checkMap[itemKey]);
         return `
-          <label class="option-item compact-option">
-            <input type="checkbox" data-tomorrow-prep-check="${escapeHtml(itemKey)}" ${checked ? "checked" : ""} ${isOffDay ? "disabled" : ""} />
-            <span>${escapeHtml(label)}</span>
-          </label>
+          <td class="tomorrow-prep-check-cell">
+            <input
+              type="checkbox"
+              data-tomorrow-prep-check="${escapeHtml(itemKey)}"
+              aria-label="${escapeHtml(subject)}：${escapeHtml(label)}"
+              ${checked ? "checked" : ""}
+              ${isOffDay ? "disabled" : ""}
+            />
+          </td>
         `;
       }).join("");
       return `
-        <div class="subject-check-row">
-          <div class="subject-check-subject">${escapeHtml(subject)}</div>
-          <div class="subject-check-items">${itemInputs}</div>
-        </div>
+        <tr class="tomorrow-prep-subject-row">
+          <th scope="row" class="tomorrow-prep-subject-name">${escapeHtml(subject)}</th>
+          ${cellInputs}
+        </tr>
       `;
     }).join("");
+
+  const subjectTableMarkup = scheduleItems.length === 0
+    ? ""
+    : `
+      <div class="tomorrow-prep-subject-table-wrap">
+        <table class="tomorrow-prep-subject-table">
+          <thead>
+            <tr>
+              <th class="tomorrow-prep-subject-header">科目</th>
+              <th>ノート</th>
+              <th>教科書・用具</th>
+              <th>提出物</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${subjectRows}
+          </tbody>
+        </table>
+      </div>
+    `;
 
   renderScreen(`
     <h2>夜の最終確認（声出しチェック）</h2>
@@ -8477,7 +8502,7 @@ function renderTomorrowPrepFinalCheckScreen() {
         ${isOffDay ? '<p class="legend">明日は日曜日（または祝日）です</p>' : `
           <label class="option-item"><input type="checkbox" data-tomorrow-prep-check="specialSchedule" ${checkMap.specialSchedule ? "checked" : ""} /><span>特殊な時間割又は休み</span></label>
           <div class="subject-check-list ${isOffDay || checkMap.specialSchedule ? "is-disabled" : ""}">
-            ${subjectRows}
+            ${subjectTableMarkup}
           </div>
         `}
         <label class="option-item"><input type="checkbox" data-tomorrow-prep-check="calendarCheck" ${checkMap.calendarCheck ? "checked" : ""} /><span>黒ノート・カレンダーを見て「明日のやることの確認」</span></label>
