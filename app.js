@@ -615,7 +615,6 @@ function createReturnCheckState() {
       printStatus: "",
       trouble: "",
       reply: "",
-      delayedContact: "",
       delayReason: "",
       clubActivityDay: ""
     },
@@ -9789,14 +9788,6 @@ function renderReturnCheck() {
         </div>
         <div><label for="troubleAnswer">共有事項、困ったことの報告</label><input id="troubleAnswer" type="text" value="${escapeHtml(state.returnCheck.answers.trouble)}" placeholder="例: あり（内容） / なし" /></div>
         <div><label for="replyAnswer">家庭教師・親への返信（依頼されたことの回答）</label><input id="replyAnswer" type="text" value="${escapeHtml(state.returnCheck.answers.reply)}" placeholder="例: LINEで返信した" /></div>
-        <div>
-          <p class="legend">帰宅が遅れそうな場合は、親へ連絡しましたか？</p>
-          <div class="option-group">
-            <label class="option-item"><input type="radio" name="delayedContactAnswer" value="yes" ${state.returnCheck.answers.delayedContact === "yes" ? "checked" : ""} />はい</label>
-            <label class="option-item"><input type="radio" name="delayedContactAnswer" value="no" ${state.returnCheck.answers.delayedContact === "no" ? "checked" : ""} />いいえ</label>
-            <label class="option-item"><input type="radio" name="delayedContactAnswer" value="na" ${state.returnCheck.answers.delayedContact === "na" ? "checked" : ""} />該当なし</label>
-          </div>
-        </div>
         ${shouldShowClubQuestion ? `
         <div>
           <p class="legend">今日は部活動の日でしたか？</p>
@@ -9854,15 +9845,6 @@ function renderReturnCheck() {
     saveState();
     refreshCopyText();
   });
-  document.querySelectorAll("input[name='delayedContactAnswer']").forEach((input) => {
-    input.addEventListener("change", (e) => {
-      const target = e.target;
-      if (!(target instanceof HTMLInputElement)) return;
-      state.returnCheck.answers.delayedContact = target.value;
-      saveState();
-      refreshCopyText();
-    });
-  });
   document.querySelectorAll("input[name='clubActivityDayAnswer']").forEach((input) => {
     input.addEventListener("change", (e) => {
       const target = e.target;
@@ -9877,13 +9859,6 @@ function renderReturnCheck() {
 
 function buildReturnCheckCopyText() {
   const a = state.returnCheck.answers;
-  const delayedContactLabel = a.delayedContact === "yes"
-    ? "はい"
-    : a.delayedContact === "no"
-      ? "いいえ"
-      : a.delayedContact === "na"
-        ? "該当なし"
-        : "(未選択)";
   const homeworkStatusLabel = a.homeworkStatus === "written"
     ? "記載済"
     : a.homeworkStatus === "todo"
@@ -9902,20 +9877,12 @@ function buildReturnCheckCopyText() {
     `学校で配布されたプリント: ${printStatusLabel}`,
     `共有事項、困ったことの報告: ${a.trouble || "(未入力)"}`,
     `家庭教師・親への返信（依頼されたことの回答）: ${a.reply || "(未入力)"}`,
-    `帰宅が遅れそうな場合の親への連絡: ${delayedContactLabel}`,
     `部活動の日: ${a.clubActivityDay === "yes" ? "はい" : a.clubActivityDay === "no" ? "いいえ" : "(未選択)"}`
   ].join("\n");
 }
 
 function finishReturnCheck() {
   const a = state.returnCheck.answers;
-  const delayedContactLabel = a.delayedContact === "yes"
-    ? "はい"
-    : a.delayedContact === "no"
-      ? "いいえ"
-      : a.delayedContact === "na"
-        ? "該当なし"
-        : "(未選択)";
   const homeworkStatusLabel = a.homeworkStatus === "written"
     ? "記載済"
     : a.homeworkStatus === "todo"
@@ -9951,7 +9918,6 @@ function finishReturnCheck() {
     `学校で配布されたプリント: ${printStatusLabel}`,
     `困ったこと: ${a.trouble || "(未入力)"}`,
     `返信: ${a.reply || "(未入力)"}`,
-    `帰宅が遅れそうな場合の親への連絡: ${delayedContactLabel}`,
     `部活動の日: ${a.clubActivityDay === "yes" ? "はい" : a.clubActivityDay === "no" ? "いいえ" : "(未選択)"}`
   ].join("\n");
   state.clubAfterCheck = normalizeClubAfterCheckState({
