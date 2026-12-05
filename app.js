@@ -9036,7 +9036,38 @@ function triggerExecutionStatusBarPulse() {
 function startTask(taskId) {
   if (!canExecuteCurrentHomeTasks()) return;
   const task = findTask(taskId);
-  if (!task || !isTaskExecutionCandidate(task)) return;
+  if (!task) return;
+
+  if (isTomorrowPrepFinalCheckTask(task)) {
+    const runningTask = getRunningTask();
+    if (runningTask && runningTask.id !== task.id) {
+      pauseCurrentRunningTask({ navigateHome: false, recordHistory: true });
+    }
+    state.running = {
+      ...createRunningState(),
+      taskId: task.id,
+      startedAt: Date.now(),
+      baseSeconds: typeof task.actualSeconds === "number" ? task.actualSeconds : 0,
+      isPaused: false,
+      confirmingComplete: false,
+      awaitingStartSupportConfirmation: false,
+      startSupportId: "",
+      alertAtSeconds: 0,
+      taskFinishNotifyAtMs: null,
+      nextAlertKind: "task-finish",
+      alerting: false,
+      lastAlertTarget: null
+    };
+    saveState();
+    if (state.phase !== "execution") {
+      changePhase("execution");
+      return;
+    }
+    renderExecution();
+    return;
+  }
+
+  if (!isTaskExecutionCandidate(task)) return;
 
   const runningTask = getRunningTask();
   if (runningTask && runningTask.id !== task.id) {
