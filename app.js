@@ -8536,7 +8536,7 @@ function renderTomorrowPrepFinalCheckScreen() {
       setTomorrowPrepCheck(targetDateKey, key, checked);
 
       if (key === "specialSchedule") {
-        const shouldDisable = !checked && !isOffDay;
+        const shouldDisable = checked || isOffDay;
         document.querySelectorAll("input[data-tomorrow-prep-check]").forEach((subjectInput) => {
           const subjectKey = String(subjectInput.getAttribute("data-tomorrow-prep-check") || "");
           if (subjectKey.startsWith("subject:") && subjectKey.includes(":")) {
