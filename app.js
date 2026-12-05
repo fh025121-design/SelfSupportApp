@@ -161,7 +161,7 @@ const TOMORROW_PREP_SCHEDULE_BY_WEEKDAY = {
 };
 const DEPARTURE_CHECK_READINESS_ITEMS = [
   "保湿クリーム（朝顔洗ったらすぐ）",
-  "LINEの確認",
+  "親からのLINEをチェック",
   "今日の予定（カレンダー・黒ノート・アプリ）",
   "コンタクト",
   "身だしなみ（寝ぐせ　歯磨き）",
@@ -170,6 +170,7 @@ const DEPARTURE_CHECK_READINESS_ITEMS = [
 ];
 const DEPARTURE_CHECK_BELONGINGS_ITEMS = [
   "教科書・ノート",
+  "黒のノート（学校で課題宿題をメモ）",
   "宿題・提出物",
   "財布・定期",
   "水筒（蓋も確認）",
