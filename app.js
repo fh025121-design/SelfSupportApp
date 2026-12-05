@@ -159,12 +159,30 @@ const TOMORROW_PREP_SCHEDULE_BY_WEEKDAY = {
   sat: ["数Ⅰ", "理Ⅱ", "国Ⅰ", "保体", "国Ⅱ", "教"],
   sun: []
 };
+const DEPARTURE_CHECK_READINESS_ITEMS = [
+  "保湿クリーム",
+  "LINEの確認",
+  "今日の予定（カレンダー・黒ノート・アプリ）",
+  "コンタクト",
+  "身だしなみ",
+  "日焼け止め（部活の日）",
+  "テーブルに物は残っていないか"
+];
+const DEPARTURE_CHECK_BELONGINGS_ITEMS = [
+  "教科書・ノート",
+  "宿題・提出物",
+  "財布・定期",
+  "水筒（蓋も確認）",
+  "弁当",
+  "箸ケース",
+  "その他の持ち物",
+  "部活用品（物理チェッカーで確認）"
+];
+const DEPARTURE_CHECK_FINAL_ITEM = "スマホを玄関へ置くか、バッグ等に入れたか";
 const DEPARTURE_CHECK_ITEMS = [
-  "テーブルに物は残っていないか",
-  "コンタクトのゴミを捨てたか",
-  "提出物・持ち物を指差し確認・目視したか",
-  "今日の予定（グーグルカレンダー、黒手帳含む）に目を通したか",
-  "スマホを玄関へ置くか、バッグ等に入れたか"
+  ...DEPARTURE_CHECK_READINESS_ITEMS,
+  ...DEPARTURE_CHECK_BELONGINGS_ITEMS,
+  DEPARTURE_CHECK_FINAL_ITEM
 ];
 const PLANNING_COLLAPSE_SECTION_KEYS = [
   "timeSettings",
@@ -579,6 +597,9 @@ function createDepartureCheckState() {
     completedIndices: [],
     activatedOnce: false,
     belongingChecked: {},
+    answerMap: {},
+    phoneChecked: false,
+    dateKey: normalizeTaskDateKey(getTodayKeyJst()) || getTodayKeyJst(),
     lastAutoPromptAt: 0,
     done: false,
     completedAtMs: 0,
@@ -8130,6 +8151,29 @@ function openTaskFromExecutionList(taskId) {
   if (!nextTaskId) return;
   const task = findTask(nextTaskId);
   if (!task) return;
+  if (isTomorrowPrepFinalCheckTask(task)) {
+    state.running = {
+      ...createRunningState(),
+      taskId: task.id,
+      startedAt: Date.now(),
+      baseSeconds: typeof task.actualSeconds === "number" ? task.actualSeconds : 0,
+      isPaused: false,
+      confirmingComplete: false,
+      awaitingStartSupportConfirmation: false,
+      startSupportId: "",
+      alertAtSeconds: 0,
+      taskFinishNotifyAtMs: null,
+      nextAlertKind: "task-finish",
+      alerting: false,
+      lastAlertTarget: null
+    };
+    if (state.phase !== "execution") {
+      changePhase("execution");
+    } else {
+      renderExecution();
+    }
+    return;
+  }
   if (task.status === "done") return;
   if (state.running.taskId === nextTaskId && !state.running.isPaused) {
     changePhase("execution");
@@ -8162,7 +8206,7 @@ function renderExecutionTaskList() {
     const list = document.getElementById("executionTaskList");
     visibleTasks.forEach((task) => {
       const status = getExecutionListStatus(task);
-      const clickable = task.status !== "done";
+      const clickable = task.status !== "done" || isTomorrowPrepFinalCheckTask(task);
       const detail = String(task.content || "").trim();
       const li = document.createElement("li");
       li.className = `task-card execution-list-card${clickable ? " selectable-card" : " execution-list-card-done"}`;
@@ -8222,9 +8266,34 @@ function getExecutionSelectableTasks() {
   return candidates.slice(0, EXECUTION_SELECT_LIMIT);
 }
 
+function isTomorrowPrepFinalCheckTask(task) {
+  return !!task && String(task.name || "").trim() === TOMORROW_PREP_FINAL_CHECK_TASK_NAME;
+}
+
 function getTomorrowPrepTargetDateKey(dateKey = getTodayKeyJst()) {
   const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
   return addDaysToDateKey(normalizedDateKey, 1);
+}
+
+function finalizeTomorrowPrepFinalCheckCompletion() {
+  const task = getRunningTask();
+  if (!task || !isTomorrowPrepFinalCheckTask(task)) return;
+
+  const wasDone = task.status === "done";
+  if (!wasDone) {
+    task.actualSeconds = Math.max(0, Number(getRunningElapsedSeconds()) || 0);
+    task.status = "done";
+    appendHistoryEvent({
+      category: "task",
+      type: HISTORY_EVENT_TYPE_TASK_COMPLETED,
+      taskId: task.id,
+      taskNameSnapshot: task.name
+    });
+  }
+
+  state.running = createRunningState();
+  saveState();
+  renderExecution();
 }
 
 function getTomorrowPrepScheduleForDate(dateKey = getTodayKeyJst()) {
@@ -8444,12 +8513,20 @@ function renderTomorrowPrepFinalCheckScreen() {
     });
   });
 
-  document.getElementById("tomorrowPrepCompleteBtn")?.addEventListener("click", openTaskCompleteConfirmDialog);
+  document.getElementById("tomorrowPrepCompleteBtn")?.addEventListener("click", () => {
+    const task = getRunningTask();
+    if (!task || !isTomorrowPrepFinalCheckTask(task)) return;
+    if (task.status === "done") {
+      finalizeTomorrowPrepFinalCheckCompletion();
+      return;
+    }
+    openTaskCompleteConfirmDialog();
+  });
 }
 
 function renderExecution() {
   const runningTask = getRunningTask();
-  if (runningTask && String(runningTask.name || "").trim() === TOMORROW_PREP_FINAL_CHECK_TASK_NAME) {
+  if (runningTask && isTomorrowPrepFinalCheckTask(runningTask)) {
     renderTomorrowPrepFinalCheckScreen();
     return;
   }
@@ -9189,6 +9266,14 @@ function showTaskCompleteConfirmDialog() {
 }
 
 async function openTaskCompleteConfirmDialog() {
+  const task = getRunningTask();
+  if (task && isTomorrowPrepFinalCheckTask(task)) {
+    const ok = await showTaskCompleteConfirmDialog();
+    if (!ok) return;
+    finalizeTomorrowPrepFinalCheckCompletion();
+    return;
+  }
+
   const ok = await showTaskCompleteConfirmDialog();
   if (!ok) return;
   finalizeTaskCompletion();
@@ -10178,6 +10263,84 @@ function confirmLargeActualGapBeforeSend() {
   ].join("\n"));
 }
 
+function getDepartureCheckSelectionOptions(kind) {
+  return kind === "readiness"
+    ? [
+        { value: "done", label: "完了" },
+        { value: "none", label: "なし" }
+      ]
+    : [
+        { value: "ready", label: "あり・準備済" },
+        { value: "none", label: "なし" }
+      ];
+}
+
+function getDepartureCheckAnswerMap() {
+  if (!state.departureCheck || typeof state.departureCheck.answerMap !== "object") {
+    state.departureCheck.answerMap = {};
+  }
+  return state.departureCheck.answerMap;
+}
+
+function getDepartureCheckSelection(itemText) {
+  return String(getDepartureCheckAnswerMap()[itemText] || "");
+}
+
+function setDepartureCheckSelection(itemText, value) {
+  const safeValue = value === "done" || value === "none" || value === "ready" ? value : "";
+  const map = getDepartureCheckAnswerMap();
+  if (!safeValue) {
+    delete map[itemText];
+  } else {
+    map[itemText] = safeValue;
+  }
+  state.departureCheck.answerMap = map;
+  saveState();
+}
+
+function resetDepartureCheckForCurrentDate() {
+  const currentDateKey = normalizeTaskDateKey(state.dateKey) || getTodayKeyJst();
+  const storedDateKey = normalizeTaskDateKey(state.departureCheck.dateKey) || currentDateKey;
+  if (storedDateKey !== currentDateKey) {
+    state.departureCheck.answerMap = {};
+    state.departureCheck.phoneChecked = false;
+    state.departureCheck.dateKey = currentDateKey;
+    state.departureCheck.completedIndices = [];
+    state.departureCheck.remainingIndices = Array.from({ length: DEPARTURE_CHECK_ITEMS.length }, (_, idx) => idx);
+    state.departureCheck.done = false;
+    saveState();
+  }
+}
+
+function canCompleteDepartureCheck() {
+  const answers = getDepartureCheckAnswerMap();
+  const readinessDone = DEPARTURE_CHECK_READINESS_ITEMS.every((item) => Boolean(answers[item]));
+  const belongingsDone = DEPARTURE_CHECK_BELONGINGS_ITEMS.every((item) => Boolean(answers[item]));
+  const phoneDone = Boolean(state.departureCheck.phoneChecked);
+  return readinessDone && belongingsDone && phoneDone;
+}
+
+function renderDepartureCheckTableRow(itemText, kind = "readiness") {
+  const options = getDepartureCheckSelectionOptions(kind);
+  const selectedValue = getDepartureCheckSelection(itemText);
+  const inputName = `departure-check-${itemText.replace(/[^a-zA-Z0-9]/g, "-")}`;
+  return `
+    <tr>
+      <td>${escapeHtml(itemText)}</td>
+      <td>
+        <div class="departure-check-choice-row">
+          ${options.map((option) => `
+            <label class="departure-check-choice-option">
+              <input type="radio" name="${escapeHtml(inputName)}" value="${option.value}" ${selectedValue === option.value ? "checked" : ""} data-departure-check-item="${escapeHtml(itemText)}" data-departure-check-value="${option.value}" />
+              <span>${escapeHtml(option.label)}</span>
+            </label>
+          `).join("")}
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
 function renderDepartureCheck() {
   if (!hasPendingDepartureCheck()) {
     state.phase = "home";
@@ -10185,6 +10348,7 @@ function renderDepartureCheck() {
     return renderHome();
   }
 
+  resetDepartureCheckForCurrentDate();
   normalizeDepartureCheckQueue();
   const departureDisplayDateKey = getCurrentHomeDateKey();
   const belongingsSummary = getBelongingsSummaryForDate(departureDisplayDateKey);
@@ -10198,76 +10362,81 @@ function renderDepartureCheck() {
     return renderHome();
   }
 
-  const currentIndex = queue[0];
-  const checklistCardHtml = typeof currentIndex === "number"
-    ? `
-    <div class="task-card checklist-card">
-      <p>${currentIndex + 1}. ${DEPARTURE_CHECK_ITEMS[currentIndex]}</p>
-      <div class="btn-row split compact-stack">
-        <button id="confirmDepartureItemBtn" class="btn-main" type="button">確認した</button>
-        <button id="stillDepartureItemBtn" class="btn-quiet" type="button">まだ</button>
-      </div>
-    </div>
-    `
-    : `
-    <div class="task-card checklist-card">
-      <p>固定チェック項目は完了です。持ち物チェックを完了してください。</p>
-    </div>
-    `;
-
-  const progressRows = DEPARTURE_CHECK_ITEMS.map((item, itemIndex) => {
-    const status = Array.isArray(state.departureCheck.completedIndices) && state.departureCheck.completedIndices.includes(itemIndex) ? "済" : "未";
-    return `<li>${item} <span class="status-chip">${status}</span></li>`;
-  }).join("");
-  const belongingsRows = renderDepartureBelongingsChecklist([
-    ...belongingsSummary.autoItems.map((item) => item.name),
-    ...belongingsSummary.manualItems
-  ]);
   renderScreen(`
     <h2>出発前チェック</h2>
-    <div class="task-card">
+    <div class="task-card departure-check-card">
       <p>📅 今日の予定</p>
       <p>出発 ${formatTimeForDisplay(state.planTimes.departure)}</p>
       <p>帰宅 ${formatTimeForDisplay(state.planTimes.returnHome)}</p>
     </div>
-    <div class="task-card">
-      <p>🎒 今日の持ち物</p>
-      <ul class="confirm-list">${belongingsRows}</ul>
+    <div class="task-card departure-check-card">
+      <h3>① 身支度・行動確認</h3>
+      <table class="departure-check-table">
+        <tbody>
+          ${DEPARTURE_CHECK_READINESS_ITEMS.map((item) => renderDepartureCheckTableRow(item, "readiness")).join("")}
+        </tbody>
+      </table>
     </div>
-    ${checklistCardHtml}
-    <div class="task-card">
-      <p class="helper">確認状況</p>
-      <ul class="confirm-list">${progressRows}</ul>
+    <div class="task-card departure-check-card">
+      <h3>② 持ち物の声出し確認</h3>
+      <p class="helper">現物を目視・指差し・声出しで確認すること</p>
+      <table class="departure-check-table">
+        <tbody>
+          ${DEPARTURE_CHECK_BELONGINGS_ITEMS.map((item) => renderDepartureCheckTableRow(item, "belongings")).join("")}
+        </tbody>
+      </table>
+    </div>
+    <div class="task-card departure-check-card">
+      <h3>③ 出発直前</h3>
+      <label class="departure-check-final-row">
+        <input type="checkbox" id="departurePhoneCheckBox" ${state.departureCheck.phoneChecked ? "checked" : ""} />
+        <span>${escapeHtml(DEPARTURE_CHECK_FINAL_ITEM)}</span>
+      </label>
+      <div class="btn-row compact-stack">
+        <button id="departNowBtn" class="btn-main" type="button" ${canCompleteDepartureCheck() ? "" : "disabled"}>出発</button>
+      </div>
     </div>
     <div class="btn-row compact-stack">
       <button id="backHomeFromDepartureBtn" class="btn-quiet" type="button">ホームへ戻る</button>
     </div>
   `);
 
-  if (typeof currentIndex === "number") {
-    document.getElementById("confirmDepartureItemBtn").addEventListener("click", () => {
-      markDepartureItemDone(currentIndex);
-      saveState();
-      renderDepartureCheck();
-    });
-    document.getElementById("stillDepartureItemBtn").addEventListener("click", () => {
-      rotateDepartureItem(currentIndex);
-      saveState();
-      renderDepartureCheck();
-    });
-  }
-  document.querySelectorAll("input[data-belonging-check]").forEach((input) => {
-    input.addEventListener("change", () => {
-      const name = decodeURIComponent(String(input.dataset.belongingCheck || ""));
-      if (!name) return;
-      state.departureCheck.belongingChecked[name] = Boolean(input.checked);
-      recomputeDepartureCheckCompletion(belongingsSummary.mergedItems);
-      saveState();
-      if (state.departureCheck.done) {
-        renderDepartureCheck();
-      }
+  document.querySelectorAll("input[data-departure-check-item]").forEach((input) => {
+    input.addEventListener("change", (event) => {
+      const itemText = String(event.target.getAttribute("data-departure-check-item") || "");
+      const value = String(event.target.getAttribute("data-departure-check-value") || "");
+      if (!itemText) return;
+      setDepartureCheckSelection(itemText, value);
+      const btn = document.getElementById("departNowBtn");
+      if (btn) btn.disabled = !canCompleteDepartureCheck();
     });
   });
+
+  const phoneCheckBox = document.getElementById("departurePhoneCheckBox");
+  phoneCheckBox?.addEventListener("change", (event) => {
+    state.departureCheck.phoneChecked = Boolean(event.target.checked);
+    const btn = document.getElementById("departNowBtn");
+    if (btn) btn.disabled = !canCompleteDepartureCheck();
+    saveState();
+  });
+
+  document.getElementById("departNowBtn")?.addEventListener("click", () => {
+    if (!canCompleteDepartureCheck()) {
+      setUiNotice("error", "全ての確認を完了してから出発してください。", { autoHideMs: 2200 });
+      return;
+    }
+    state.departureCheck.remainingIndices = [];
+    state.departureCheck.completedIndices = DEPARTURE_CHECK_ITEMS.map((_, index) => index);
+    state.departureCheck.done = true;
+    state.departureCheck.activatedOnce = true;
+    state.departureCheck.lastAutoPromptAt = 0;
+    const departureCompletedEvent = appendHistoryEvent({ category: "check", type: HISTORY_EVENT_TYPE_CHECK_DEPARTURE_COMPLETED });
+    state.departureCheck.completedAtMs = Number(departureCompletedEvent?.occurredAtMs || 0);
+    state.departureCheck.completedAtTimeLabel = String(departureCompletedEvent?.timeLabel || "");
+    saveState();
+    renderHome();
+  });
+
   document.getElementById("backHomeFromDepartureBtn").addEventListener("click", goHome);
 }
 
@@ -10298,9 +10467,10 @@ function normalizeDepartureCheckState(raw) {
     ? Array.from(new Set(base.completedIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n < DEPARTURE_CHECK_ITEMS.length)))
     : [];
 
-  // Keep progress status consistent: any item still in the queue must be treated as pending.
   const remainingSet = new Set(base.remainingIndices);
   base.completedIndices = base.completedIndices.filter((idx) => !remainingSet.has(idx));
+  base.answerMap = base.answerMap && typeof base.answerMap === "object" ? { ...base.answerMap } : {};
+  base.phoneChecked = Boolean(base.phoneChecked);
   base.activatedOnce = Boolean(base.activatedOnce);
   base.belongingChecked = base.belongingChecked && typeof base.belongingChecked === "object" ? { ...base.belongingChecked } : {};
   base.lastAutoPromptAt = typeof base.lastAutoPromptAt === "number" ? base.lastAutoPromptAt : 0;
