@@ -18,26 +18,16 @@
   box-sizing: border-box;
 }
 
-html {
-  min-height: 100%;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
 body {
   margin: 0;
   font-family: "Zen Kaku Gothic New", sans-serif;
   color: var(--ink);
   background: var(--bg);
   min-height: 100vh;
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior-y: contain;
 }
 
 .app-shell {
   width: min(820px, calc(100% - 20px));
-  min-height: 100vh;
   margin: 0;
   padding: 18px 14px 30px;
 }

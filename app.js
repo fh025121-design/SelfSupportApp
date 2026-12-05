@@ -10809,23 +10809,48 @@ function ensureExecutionStatusBarTimer() {
   }, 1000);
 }
 
-function resetViewportScrollState() {
+function clearViewportScrollLock() {
   if (document.body) {
     document.body.style.overflow = "";
     document.body.style.overflowY = "";
     document.body.style.height = "";
+    document.body.style.maxHeight = "";
     document.body.style.position = "";
   }
   if (document.documentElement) {
     document.documentElement.style.overflow = "";
     document.documentElement.style.overflowY = "";
     document.documentElement.style.height = "";
+    document.documentElement.style.maxHeight = "";
     document.documentElement.style.position = "";
   }
 }
 
+function ensureDepartureCheckViewportScroll() {
+  if (state.phase !== "departureCheck") {
+    clearViewportScrollLock();
+    return;
+  }
+  if (document.body) {
+    document.body.style.overflowY = "auto";
+    document.body.style.overflowX = "hidden";
+    document.body.style.maxHeight = "none";
+    document.body.style.height = "auto";
+  }
+  if (document.documentElement) {
+    document.documentElement.style.overflowY = "auto";
+    document.documentElement.style.overflowX = "hidden";
+    document.documentElement.style.maxHeight = "none";
+    document.documentElement.style.height = "auto";
+  }
+}
+
 function renderScreen(content) {
-  resetViewportScrollState();
+  if (state.phase === "departureCheck") {
+    ensureDepartureCheckViewportScroll();
+  } else {
+    clearViewportScrollLock();
+  }
   if (state.phase !== "home") {
     if (todayLabel) todayLabel.textContent = `本日：${getTodayDisplayJst()}`;
     if (syncHeaderLabel) syncHeaderLabel.textContent = "";
