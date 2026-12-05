@@ -1519,6 +1519,41 @@ button:disabled {
   background: #fff5dd;
 }
 
+.return-homework-alert {
+  background: #fff1f1;
+  border: 2px solid #d63939;
+  box-shadow: 0 10px 18px rgba(214, 57, 57, 0.15);
+}
+
+.return-homework-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 1rem;
+  font-weight: 900;
+  line-height: 1.5;
+  color: #a61d1d;
+}
+
+.return-homework-alert-title strong {
+  font-weight: 900;
+}
+
+.return-homework-alert-btn {
+  background: #d63939;
+  color: #fff;
+  border: 2px solid #a61d1d;
+  font-weight: 900;
+  box-shadow: 0 4px 10px rgba(214, 57, 57, 0.25);
+}
+
+.return-homework-alert-btn:hover,
+.return-homework-alert-btn:focus-visible {
+  background: #b82828;
+  color: #fff;
+}
+
 .notice.info {
   background: #edf7fb;
   color: #155f7a;

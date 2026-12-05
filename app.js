@@ -3108,9 +3108,9 @@ function renderHome() {
     ${showClubAfterCheckHomeButton ? `<div class="notice warn return-check-notice"><p>⚾ 部活後チェック（未完了）</p><div class="btn-row compact-stack"><button id="openClubAfterCheckBtn" class="btn-sub" type="button">部活後チェックをする</button></div></div>` : ""}
     ${getPendingReturnHomeworkAlerts().map((alert) => `
       <div class="notice warn return-homework-alert">
-        <p>${escapeHtml(formatReturnCheckHomeworkAlertText(alert.dateKey))}</p>
+        <p class="return-homework-alert-title"><span aria-hidden="true">⚠</span> <strong>${escapeHtml(formatReturnCheckHomeworkAlertText(alert.dateKey))}</strong></p>
         <div class="btn-row compact-stack">
-          <button class="btn-sub" type="button" data-return-homework-alert-date="${escapeHtml(alert.dateKey)}">完了</button>
+          <button class="btn-sub return-homework-alert-btn" type="button" data-return-homework-alert-date="${escapeHtml(alert.dateKey)}">完了</button>
         </div>
       </div>
     `).join("")}
