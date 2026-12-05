@@ -1804,6 +1804,101 @@ button:disabled {
   line-height: 1;
 }
 
+.home-completed-check-summary {
+  border: 2px solid #dfe9ff;
+  background: linear-gradient(140deg, #f3f9f5 0%, #edf9ef 100%);
+}
+
+.home-completed-check-title {
+  margin: 0 0 8px;
+  font-size: 1.02rem;
+  font-weight: 900;
+  color: #1f2937;
+}
+
+.home-completed-check-list {
+  display: grid;
+  gap: 8px;
+}
+
+.home-completed-check-card {
+  width: 100%;
+  border: 2px solid #cfe6d4;
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.home-completed-check-card:focus-visible {
+  outline: 3px solid rgba(59, 130, 246, 0.45);
+  outline-offset: 2px;
+}
+
+.home-completed-check-name {
+  font-size: 0.96rem;
+  font-weight: 900;
+}
+
+.home-completed-check-status {
+  font-size: 0.87rem;
+  font-weight: 800;
+  color: #166534;
+}
+
+.home-completed-check-time {
+  font-size: 0.82rem;
+  color: var(--sub);
+  font-weight: 700;
+}
+
+.home-completed-check-review-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.home-completed-check-review-list li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  align-items: start;
+  padding: 6px 0;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.home-completed-check-review-list li:last-child {
+  border-bottom: none;
+}
+
+.home-completed-check-review-list strong {
+  font-weight: 800;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.home-completed-check-review-meta {
+  margin: 8px 0 0;
+  font-weight: 700;
+  color: var(--sub);
+}
+
+.completed-check-review-overlay {
+  background: rgba(10, 18, 38, 0.72);
+}
+
+.completed-check-review-modal {
+  width: min(420px, calc(100vw - 22px));
+}
+
 .home-medicine-summary {
   border: 2px solid #d7e4ff;
   background: linear-gradient(140deg, #f4f8ff 0%, #eef4ff 100%);
