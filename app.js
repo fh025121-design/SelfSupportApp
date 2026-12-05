@@ -7259,9 +7259,9 @@ function getHomeActionAvailability() {
   if (isTodayView) {
     return {
       displayDateKey,
-      canOpenExecution: !todayTaskFlowClosed,
+      canOpenExecution: true,
       canOpenHomework: true,
-      canOpenPlanning: !todayTaskFlowClosed,
+      canOpenPlanning: true,
       canOpenCompletionHistory: true
     };
   }
