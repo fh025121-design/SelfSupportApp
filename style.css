@@ -1897,6 +1897,9 @@ button:disabled {
 
 .completed-check-review-modal {
   width: min(420px, calc(100vw - 22px));
+  max-height: min(78vh, 720px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .home-medicine-summary {
