@@ -148,12 +148,42 @@ const RECURRING_DAY_LABELS = {
   sat: "土",
   sun: "日"
 };
+const TOMORROW_PREP_FINAL_CHECK_TASK_NAME = "明日の準備・最終確認";
+const TOMORROW_PREP_CHECK_ITEM_LABELS = ["ノート", "教科書・用具", "提出物"];
+const TOMORROW_PREP_SCHEDULE_BY_WEEKDAY = {
+  mon: ["書道", "数Ⅱ", "英Ⅰ", "技家", "理Ⅱ", "国Ⅱ"],
+  tue: ["保体", "保体", "数Ⅰ", "社Ⅱ", "国Ⅰ", "社Ⅰ"],
+  wed: ["国Ⅰ", "コン", "理科", "理科", "英Ⅱ", "教"],
+  thu: ["社Ⅱ", "音楽", "英Ⅱ", "数Ⅰ", "社Ⅰ", "英Ⅰ"],
+  fri: ["英Ⅰ", "美術", "国Ⅱ", "理Ⅰ", "社Ⅰ", "保体"],
+  sat: ["数Ⅰ", "理Ⅱ", "国Ⅰ", "保体", "国Ⅱ", "教"],
+  sun: []
+};
+const DEPARTURE_CHECK_READINESS_ITEMS = [
+  "保湿クリーム（朝顔洗ったらすぐ）",
+  "親からのLINEをチェック",
+  "今日の予定（カレンダー・黒ノート・アプリ）",
+  "コンタクト",
+  "身だしなみ（寝ぐせ　歯磨き）",
+  "日焼け止め（部活の日）",
+  "テーブルに物は残っていないか"
+];
+const DEPARTURE_CHECK_BELONGINGS_ITEMS = [
+  "教科書・ノート",
+  "黒のノート（学校で課題宿題をメモ）",
+  "宿題・提出物",
+  "財布・定期",
+  "水筒（蓋も確認）",
+  "弁当",
+  "箸ケース",
+  "その他の持ち物",
+  "部活用品（物理チェッカーで確認）"
+];
+const DEPARTURE_CHECK_FINAL_ITEM = "スマホを玄関へ置くか、バッグ等に入れたか";
 const DEPARTURE_CHECK_ITEMS = [
-  "テーブルに物は残っていないか",
-  "コンタクトのゴミを捨てたか",
-  "提出物・持ち物を指差し確認・目視したか",
-  "今日の予定（グーグルカレンダー、黒手帳含む）に目を通したか",
-  "スマホを玄関へ置くか、バッグ等に入れたか"
+  ...DEPARTURE_CHECK_READINESS_ITEMS,
+  ...DEPARTURE_CHECK_BELONGINGS_ITEMS,
+  DEPARTURE_CHECK_FINAL_ITEM
 ];
 const PLANNING_COLLAPSE_SECTION_KEYS = [
   "timeSettings",
@@ -568,6 +598,9 @@ function createDepartureCheckState() {
     completedIndices: [],
     activatedOnce: false,
     belongingChecked: {},
+    answerMap: {},
+    phoneChecked: false,
+    dateKey: normalizeTaskDateKey(getTodayKeyJst()) || getTodayKeyJst(),
     lastAutoPromptAt: 0,
     done: false,
     completedAtMs: 0,
@@ -579,12 +612,14 @@ function createReturnCheckState() {
   return {
     done: false,
     answers: {
-      homework: "",
+      homeworkStatus: "",
+      printStatus: "",
       trouble: "",
       reply: "",
       delayReason: "",
       clubActivityDay: ""
     },
+    homeworkAlerts: {},
     reminderPromptTriggered: false,
     reminderDeferred: false,
     reminderVisible: false,
@@ -731,6 +766,7 @@ function createInitialState(dateKey, tasks = [], historyEventsByDate = null) {
     recurringForm: createRecurringForm(),
     recurringPlansAppliedByDate: {},
     recurringSyncDateKey: null,
+    specialTaskChecksByDate: {},
     historyEventsByDate: normalizeHistoryEventsByDate(historyEventsByDate, dateKey),
     homeworkCompletionHistoryByDate: createHomeworkCompletionHistoryByDate(),
     dailySupportByDate: createDailySupportByDate(),
@@ -947,6 +983,22 @@ function normalizeRecurringPlansAppliedByDate(raw) {
   Object.entries(raw).forEach(([dateKey, applied]) => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
     if (applied === true) out[dateKey] = true;
+  });
+  return out;
+}
+
+function normalizeSpecialTaskChecksByDate(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  Object.entries(raw).forEach(([dateKey, value]) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+    if (!value || typeof value !== "object") return;
+    const normalized = {};
+    Object.entries(value).forEach(([key, checked]) => {
+      if (typeof key !== "string" || !key.trim()) return;
+      normalized[key] = Boolean(checked);
+    });
+    if (Object.keys(normalized).length > 0) out[dateKey] = normalized;
   });
   return out;
 }
@@ -1349,6 +1401,7 @@ function loadStateForUser(uid = currentUser?.uid || "") {
     if (typeof safe.recurringSyncDateKey === "string" && !safe.recurringPlansAppliedByDate[safe.recurringSyncDateKey]) {
       safe.recurringPlansAppliedByDate[safe.recurringSyncDateKey] = true;
     }
+    safe.specialTaskChecksByDate = normalizeSpecialTaskChecksByDate(safe.specialTaskChecksByDate);
     safe.recurringSyncDateKey = typeof safe.recurringSyncDateKey === "string" ? safe.recurringSyncDateKey : null;
     safe.historyEventsByDate = normalizeHistoryEventsByDate(safe.historyEventsByDate, todayKey);
     safe.homeworkCompletionHistoryByDate = pruneHomeworkCompletionHistoryByDate(safe.homeworkCompletionHistoryByDate, todayKey, 7);
@@ -1630,18 +1683,103 @@ function recordHomeworkCompletionHistorySnapshot(item, completedAtMs = Date.now(
 }
 
 function normalizeReturnCheckState(raw) {
+  const fallback = createReturnCheckState();
   const base = {
-    ...createReturnCheckState(),
+    ...fallback,
     ...(raw || {}),
     answers: {
-      ...createReturnCheckState().answers,
+      ...fallback.answers,
       ...((raw && raw.answers) || {})
     }
   };
+  const normalizedAlerts = {};
+  const rawAlerts = raw && typeof raw.homeworkAlerts === "object" ? raw.homeworkAlerts : {};
+  Object.entries(rawAlerts).forEach(([dateKey, alert]) => {
+    const normalizedKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+    normalizedAlerts[normalizedKey] = normalizeReturnCheckHomeworkAlert(alert, normalizedKey);
+  });
+  base.homeworkAlerts = normalizedAlerts;
+  base.answers.homeworkStatus = ["written", "todo", "none"].includes(base.answers.homeworkStatus) ? base.answers.homeworkStatus : "";
+  base.answers.printStatus = ["got", "none"].includes(base.answers.printStatus) ? base.answers.printStatus : "";
   base.done = Boolean(base.done);
   base.completedAtMs = Number.isFinite(Number(base.completedAtMs)) ? Math.max(0, Number(base.completedAtMs)) : 0;
   base.completedAtTimeLabel = base.done ? String(base.completedAtTimeLabel || "") : "";
   return base;
+}
+
+function createReturnCheckHomeworkAlert(dateKey = getTodayKeyJst()) {
+  return {
+    dateKey: normalizeTaskDateKey(dateKey) || getTodayKeyJst(),
+    done: false,
+    createdAtMs: Date.now(),
+    completedAtMs: 0,
+    completedAtTimeLabel: ""
+  };
+}
+
+function normalizeReturnCheckHomeworkAlert(raw, fallbackDateKey = getTodayKeyJst()) {
+  const base = createReturnCheckHomeworkAlert(fallbackDateKey);
+  const merged = { ...base, ...(raw || {}) };
+  const dateKey = normalizeTaskDateKey(merged.dateKey) || normalizeTaskDateKey(fallbackDateKey) || getTodayKeyJst();
+  merged.dateKey = dateKey;
+  merged.done = Boolean(merged.done);
+  merged.createdAtMs = Number.isFinite(Number(merged.createdAtMs)) ? Math.max(0, Number(merged.createdAtMs)) : Date.now();
+  merged.completedAtMs = Number.isFinite(Number(merged.completedAtMs)) ? Math.max(0, Number(merged.completedAtMs)) : 0;
+  merged.completedAtTimeLabel = merged.done ? String(merged.completedAtTimeLabel || "") : "";
+  return merged;
+}
+
+function getPendingReturnHomeworkAlerts() {
+  const entries = Object.values(state.returnCheck.homeworkAlerts || {})
+    .filter(Boolean)
+    .map((alert) => normalizeReturnCheckHomeworkAlert(alert, getTodayKeyJst()))
+    .filter((alert) => !alert.done && normalizeTaskDateKey(alert.dateKey));
+  entries.sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  return entries;
+}
+
+function formatReturnCheckHomeworkAlertText(dateKey) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const [year, month, day] = normalizedDateKey.split("-").map(Number);
+  const dt = new Date(year, month - 1, day);
+  const weekdayLabels = ["日", "月", "火", "水", "木", "金", "土"];
+  return `${year}年${month}月${day}日（${weekdayLabels[dt.getDay()]}曜日）分の宿題・課題をカレンダーとアプリに登録しましたか？`;
+}
+
+function upsertReturnCheckHomeworkAlert(dateKey) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const existing = normalizeReturnCheckHomeworkAlert(state.returnCheck.homeworkAlerts?.[normalizedDateKey], normalizedDateKey);
+  state.returnCheck.homeworkAlerts = {
+    ...(state.returnCheck.homeworkAlerts || {}),
+    [normalizedDateKey]: {
+      ...existing,
+      dateKey: normalizedDateKey,
+      done: false,
+      completedAtMs: 0,
+      completedAtTimeLabel: ""
+    }
+  };
+}
+
+function completeReturnCheckHomeworkAlert(dateKey) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const alert = normalizeReturnCheckHomeworkAlert(state.returnCheck.homeworkAlerts?.[normalizedDateKey], normalizedDateKey);
+  if (!alert) return;
+  alert.done = true;
+  alert.completedAtMs = Date.now();
+  alert.completedAtTimeLabel = getCurrentJstTimeLabel();
+  state.returnCheck.homeworkAlerts = {
+    ...(state.returnCheck.homeworkAlerts || {}),
+    [normalizedDateKey]: alert
+  };
+  saveState();
+  render();
+}
+
+function clearReturnCheckHomeworkAlert(dateKey) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  if (!state.returnCheck.homeworkAlerts || !state.returnCheck.homeworkAlerts[normalizedDateKey]) return;
+  delete state.returnCheck.homeworkAlerts[normalizedDateKey];
 }
 
 function normalizeClubAfterCheckState(raw, fallbackDateKey = getTodayKeyJst()) {
@@ -2013,9 +2151,46 @@ function requestPassiveRender() {
   render();
 }
 
+function hasActiveLocalRunningState(targetState = state) {
+  const running = targetState?.running || {};
+  const taskId = String(running.taskId || "").trim();
+  if (!taskId || !running.startedAt) return false;
+
+  const task = Array.isArray(targetState?.tasks)
+    ? targetState.tasks.find((item) => item && item.id === taskId)
+    : null;
+  if (!task) return false;
+  if (["done", "deferred", "discarded"].includes(task.status)) return false;
+  if (running.isPaused) return false;
+  return true;
+}
+
 function applyRemoteStateKeepingCurrentPhase(rawState) {
   const currentPhase = state.phase;
   const nextState = normalizeLoadedState(rawState);
+  const incomingRevision = getStateRevision(rawState);
+  const localRevision = getStateRevision(state);
+
+  if (incomingRevision <= localRevision && hasActiveLocalRunningState(state)) {
+    nextState.running = {
+      ...createRunningState(),
+      ...nextState.running,
+      ...state.running,
+      taskId: String(state.running?.taskId || "").trim() || nextState.running?.taskId || "",
+      startedAt: state.running?.startedAt || nextState.running?.startedAt || null,
+      baseSeconds: Number.isFinite(Number(state.running?.baseSeconds)) ? Number(state.running.baseSeconds) : (Number(nextState.running?.baseSeconds) || 0),
+      isPaused: Boolean(state.running?.isPaused),
+      confirmingComplete: Boolean(state.running?.confirmingComplete),
+      awaitingStartSupportConfirmation: Boolean(state.running?.awaitingStartSupportConfirmation),
+      startSupportId: String(state.running?.startSupportId || ""),
+      alertAtSeconds: Number.isFinite(Number(state.running?.alertAtSeconds)) ? Number(state.running.alertAtSeconds) : (Number(nextState.running?.alertAtSeconds) || null),
+      taskFinishNotifyAtMs: Number.isFinite(Number(state.running?.taskFinishNotifyAtMs)) ? Number(state.running.taskFinishNotifyAtMs) : (Number(nextState.running?.taskFinishNotifyAtMs) || null),
+      nextAlertKind: state.running?.nextAlertKind === "task-recheck" ? "task-recheck" : "task-finish",
+      alerting: Boolean(state.running?.alerting),
+      lastAlertTarget: Number.isFinite(Number(state.running?.lastAlertTarget)) ? Number(state.running.lastAlertTarget) : null
+    };
+  }
+
   isApplyingRemoteState = true;
   replaceState(nextState);
   state.phase = currentPhase;
@@ -2897,6 +3072,7 @@ function renderHome() {
   const homeworkPending = pendingHomework.length;
   const homeworkLabel = homeworkPending > 0 ? `宿題・課題（${homeworkPending}件）` : "宿題・課題";
   const homeworkSummaryHtml = renderHomeHomeworkSummary(pendingHomework);
+  const completedCheckSummaryHtml = isPreviousView ? "" : renderHomeCompletedCheckSummary();
   const medicineSummaryHtml = isPreviousView ? "" : renderHomeMedicineSummary();
   const shouldShowMedicineSummaryOnTop = !isPreviousView && (() => {
     const reminder = normalizeMedicineReminderState(state.medicineReminder, state.dateKey);
@@ -2952,6 +3128,14 @@ function renderHome() {
     ${showDepartureCheckHomeButton ? `<div class="notice warn"><p>🟡 出発前チェック${departureReminder ? `（あと${departureReminder.minutesLeft}分）` : ""}</p><div class="btn-row compact-stack"><button id="openDepartureCheckNowBtn" class="btn-sub" type="button">今チェックする</button></div></div>` : ""}
     ${showReturnCheckHomeButton ? `<div class="notice warn return-check-notice"><p>帰宅後チェックが未完了です。</p><div class="btn-row compact-stack"><button id="openReturnCheckNowBtn" class="btn-sub" type="button">帰宅後チェックをする</button></div></div>` : ""}
     ${showClubAfterCheckHomeButton ? `<div class="notice warn return-check-notice"><p>⚾ 部活後チェック（未完了）</p><div class="btn-row compact-stack"><button id="openClubAfterCheckBtn" class="btn-sub" type="button">部活後チェックをする</button></div></div>` : ""}
+    ${getPendingReturnHomeworkAlerts().map((alert) => `
+      <div class="notice warn return-homework-alert">
+        <p class="return-homework-alert-title"><span aria-hidden="true">⚠</span> <strong>${escapeHtml(formatReturnCheckHomeworkAlertText(alert.dateKey))}</strong></p>
+        <div class="btn-row compact-stack">
+          <button class="btn-sub return-homework-alert-btn" type="button" data-return-homework-alert-date="${escapeHtml(alert.dateKey)}">完了</button>
+        </div>
+      </div>
+    `).join("")}
     ${medicineSummaryTopHtml}
     <div class="home-overview">
       <div class="home-overview-left">
@@ -2982,6 +3166,7 @@ function renderHome() {
     </div>
 
     ${homeworkSummaryHtml}
+    ${completedCheckSummaryHtml}
     ${medicineSummaryBottomHtml}
 
     <p class="home-sync-footer">同期：${escapeHtml(syncText || "-")}</p>
@@ -3062,9 +3247,23 @@ function renderHome() {
     }
     document.getElementById("openMedicineReminderBtn")?.addEventListener("click", () => openMedicineReminderOverlay(true));
     bindTextAction("openMedicineReminderCard", () => openMedicineReminderOverlay(true));
+    document.querySelectorAll("[data-home-completed-check-kind]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const kind = String(button.getAttribute("data-home-completed-check-kind") || "");
+        if (!kind) return;
+        openHomeCompletedCheckReview(kind);
+      });
+    });
     document.getElementById("continueDepartureCheckBtn")?.addEventListener("click", () => changePhase("departureCheck", false));
     document.getElementById("openDepartureCheckNowBtn")?.addEventListener("click", () => changePhase("departureCheck", false));
     document.getElementById("openReturnCheckNowBtn")?.addEventListener("click", () => changePhase("returnCheck", false));
+    document.querySelectorAll("[data-return-homework-alert-date]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const dateKey = String(button.getAttribute("data-return-homework-alert-date") || "");
+        if (!dateKey) return;
+        completeReturnCheckHomeworkAlert(dateKey);
+      });
+    });
     document.getElementById("openClubAfterCheckBtn")?.addEventListener("click", () => changePhase("clubAfterCheck", false));
     document.getElementById("homeReminderCompleteBtn")?.addEventListener("click", openTaskCompleteConfirmDialog);
     document.getElementById("homeReminderInterruptBtn")?.addEventListener("click", interruptRunningTask);
@@ -6223,11 +6422,23 @@ function renderSubmissionChecklistOverlay() {
 
   document.getElementById("completeSubmissionChecklistBtn")?.addEventListener("click", () => {
     if (context.targetType === "homework") {
-      if (!target.done) {
-        target.completedAtMs = Date.now();
-      }
+      state.homeworkForm = {
+        mode: "edit",
+        targetId: target.id,
+        name: target.name,
+        deadlineDate: target.deadlineDate,
+        content: target.content,
+        homeworkWorkType: normalizeHomeworkWorkType(target.homeworkWorkType),
+        googleSync: Boolean(target.googleSync),
+        done: true,
+        submissionTemplateId: normalizeSubmissionTemplateId(target.submissionTemplateId)
+      };
+      target.completedAtMs = Date.now();
       target.done = true;
+      target.submissionChecklistCompleted = true;
       recordHomeworkCompletionHistorySnapshot(target, target.completedAtMs || Date.now());
+      void saveHomeworkItem();
+      return;
     }
     target.submissionChecklistCompleted = true;
     saveState();
@@ -7057,9 +7268,9 @@ function getHomeActionAvailability() {
   if (isTodayView) {
     return {
       displayDateKey,
-      canOpenExecution: !todayTaskFlowClosed,
+      canOpenExecution: true,
       canOpenHomework: true,
-      canOpenPlanning: !todayTaskFlowClosed,
+      canOpenPlanning: true,
       canOpenCompletionHistory: true
     };
   }
@@ -7949,6 +8160,29 @@ function openTaskFromExecutionList(taskId) {
   if (!nextTaskId) return;
   const task = findTask(nextTaskId);
   if (!task) return;
+  if (isTomorrowPrepFinalCheckTask(task)) {
+    state.running = {
+      ...createRunningState(),
+      taskId: task.id,
+      startedAt: Date.now(),
+      baseSeconds: typeof task.actualSeconds === "number" ? task.actualSeconds : 0,
+      isPaused: false,
+      confirmingComplete: false,
+      awaitingStartSupportConfirmation: false,
+      startSupportId: "",
+      alertAtSeconds: 0,
+      taskFinishNotifyAtMs: null,
+      nextAlertKind: "task-finish",
+      alerting: false,
+      lastAlertTarget: null
+    };
+    if (state.phase !== "execution") {
+      changePhase("execution");
+    } else {
+      renderExecution();
+    }
+    return;
+  }
   if (task.status === "done") return;
   if (state.running.taskId === nextTaskId && !state.running.isPaused) {
     changePhase("execution");
@@ -7981,7 +8215,7 @@ function renderExecutionTaskList() {
     const list = document.getElementById("executionTaskList");
     visibleTasks.forEach((task) => {
       const status = getExecutionListStatus(task);
-      const clickable = task.status !== "done";
+      const clickable = task.status !== "done" || isTomorrowPrepFinalCheckTask(task);
       const detail = String(task.content || "").trim();
       const li = document.createElement("li");
       li.className = `task-card execution-list-card${clickable ? " selectable-card" : " execution-list-card-done"}`;
@@ -8041,8 +8275,296 @@ function getExecutionSelectableTasks() {
   return candidates.slice(0, EXECUTION_SELECT_LIMIT);
 }
 
+function isTomorrowPrepFinalCheckTask(task) {
+  return !!task && String(task.name || "").trim() === TOMORROW_PREP_FINAL_CHECK_TASK_NAME;
+}
+
+function getTomorrowPrepTargetDateKey(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  return addDaysToDateKey(normalizedDateKey, 1);
+}
+
+function finalizeTomorrowPrepFinalCheckCompletion() {
+  const task = getRunningTask();
+  if (!task || !isTomorrowPrepFinalCheckTask(task)) return;
+
+  const wasDone = task.status === "done";
+  if (!wasDone) {
+    task.actualSeconds = Math.max(0, Number(getRunningElapsedSeconds()) || 0);
+    task.status = "done";
+    appendHistoryEvent({
+      category: "task",
+      type: HISTORY_EVENT_TYPE_TASK_COMPLETED,
+      taskId: task.id,
+      taskNameSnapshot: task.name
+    });
+  }
+
+  state.running = createRunningState();
+  saveState();
+  renderExecution();
+}
+
+function getTomorrowPrepScheduleForDate(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const weekdayKey = getWeekdayKeyByDateKey(normalizedDateKey);
+  const rawItems = Array.isArray(TOMORROW_PREP_SCHEDULE_BY_WEEKDAY[weekdayKey])
+    ? TOMORROW_PREP_SCHEDULE_BY_WEEKDAY[weekdayKey]
+    : [];
+  const seen = new Set();
+  return rawItems.filter((item) => {
+    const label = String(item || "").trim();
+    if (!label || seen.has(label)) return false;
+    seen.add(label);
+    return true;
+  });
+}
+
+function getTomorrowPrepCheckMap(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const raw = state.specialTaskChecksByDate?.[normalizedDateKey] || {};
+  const out = {};
+  Object.entries(raw).forEach(([key, value]) => {
+    if (typeof key === "string" && key.trim()) {
+      out[key] = typeof value === "boolean" ? value : String(value ?? "");
+    }
+  });
+  return out;
+}
+
+function isJapaneseHolidayDateKey(dateKey) {
+  const match = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const weekday = date.getUTCDay();
+
+  const fixedHolidays = [
+    [1, 1], [1, 2], [1, 3],
+    [2, 11],
+    [4, 29],
+    [5, 3], [5, 4], [5, 5],
+    [7, 20],
+    [8, 11],
+    [9, 15],
+    [11, 3], [11, 23],
+    [12, 23]
+  ];
+  if (fixedHolidays.some(([m, d]) => m === month && d === day)) return true;
+
+  const monthDayMap = {
+    1: { type: "monday", index: 2 },
+    2: { type: "none" },
+    3: { type: "spring" },
+    4: { type: "none" },
+    5: { type: "none" },
+    6: { type: "none" },
+    7: { type: "monday", index: 3 },
+    8: { type: "none" },
+    9: { type: "monday", index: 3 },
+    10: { type: "monday", index: 2 },
+    11: { type: "none" },
+    12: { type: "none" }
+  };
+
+  const monthRule = monthDayMap[month];
+  if (monthRule && monthRule.type === "monday") {
+    const weekStart = new Date(Date.UTC(year, month - 1, 1));
+    const firstWeekday = weekStart.getUTCDay();
+    const offset = (8 - firstWeekday) % 7;
+    const targetDay = 1 + offset + (monthRule.index - 1) * 7;
+    if (day === targetDay) return true;
+  }
+
+  if (month === 3) {
+    const springEquinox = {
+      2025: 20,
+      2026: 20,
+      2027: 21
+    };
+    if (springEquinox[year] && day === springEquinox[year]) return true;
+  }
+
+  if (month === 9) {
+    const autumnEquinox = {
+      2025: 23,
+      2026: 23,
+      2027: 22
+    };
+    if (autumnEquinox[year] && day === autumnEquinox[year]) return true;
+  }
+
+  if (weekday === 0) {
+    const nextDate = new Date(Date.UTC(year, month - 1, day + 1));
+    const nextKey = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, "0")}-${String(nextDate.getUTCDate()).padStart(2, "0")}`;
+    if (isJapaneseHolidayDateKey(nextKey)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function setTomorrowPrepCheck(dateKey, key, value) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  if (!normalizedDateKey) return;
+  if (!state.specialTaskChecksByDate || typeof state.specialTaskChecksByDate !== "object") {
+    state.specialTaskChecksByDate = {};
+  }
+  const safeKey = String(key || "").trim();
+  if (!safeKey) return;
+  if (!state.specialTaskChecksByDate[normalizedDateKey] || typeof state.specialTaskChecksByDate[normalizedDateKey] !== "object") {
+    state.specialTaskChecksByDate[normalizedDateKey] = {};
+  }
+
+  if (safeKey === "clubActivity") {
+    const nextValue = value === "club-ready" || value === "club-none" ? value : "";
+    if (!nextValue) {
+      delete state.specialTaskChecksByDate[normalizedDateKey][safeKey];
+    } else {
+      state.specialTaskChecksByDate[normalizedDateKey][safeKey] = nextValue;
+    }
+    saveState();
+    return;
+  }
+
+  state.specialTaskChecksByDate[normalizedDateKey][safeKey] = Boolean(value);
+  saveState();
+}
+
+function renderTomorrowPrepFinalCheckScreen() {
+  const targetDateKey = getTomorrowPrepTargetDateKey();
+  const targetDateHeading = formatHomeDateHeading(targetDateKey);
+  const weekdayKey = getWeekdayKeyByDateKey(targetDateKey);
+  const isSunday = weekdayKey === "sun";
+  const isHoliday = isJapaneseHolidayDateKey(targetDateKey);
+  const isOffDay = isSunday || isHoliday;
+  const checkMap = getTomorrowPrepCheckMap(targetDateKey);
+  const selectedClubActivity = String(checkMap.clubActivity || "");
+  const scheduleItems = getTomorrowPrepScheduleForDate(targetDateKey);
+  const subjectRows = scheduleItems.length === 0
+    ? '<p class="helper">授業はありません。</p>'
+    : scheduleItems.map((subject) => {
+      const subjectKey = `subject:${subject}`;
+      const cellInputs = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
+        const itemKey = `${subjectKey}:${label}`;
+        const checked = Boolean(checkMap[itemKey]);
+        return `
+          <td class="tomorrow-prep-check-cell">
+            <input
+              type="checkbox"
+              data-tomorrow-prep-check="${escapeHtml(itemKey)}"
+              aria-label="${escapeHtml(subject)}：${escapeHtml(label)}"
+              ${checked ? "checked" : ""}
+              ${isOffDay ? "disabled" : ""}
+            />
+          </td>
+        `;
+      }).join("");
+      return `
+        <tr class="tomorrow-prep-subject-row">
+          <th scope="row" class="tomorrow-prep-subject-name">${escapeHtml(subject)}</th>
+          ${cellInputs}
+        </tr>
+      `;
+    }).join("");
+
+  const subjectTableMarkup = scheduleItems.length === 0
+    ? ""
+    : `
+      <div class="tomorrow-prep-subject-table-wrap">
+        <table class="tomorrow-prep-subject-table">
+          <thead>
+            <tr>
+              <th class="tomorrow-prep-subject-header">科目</th>
+              <th>ノート</th>
+              <th>教科書・用具</th>
+              <th>提出物</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${subjectRows}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+  renderScreen(`
+    <h2>夜の最終確認（声出しチェック）</h2>
+    <div class="task-form-box">
+      <div class="form-stack">
+        <label class="option-item"><input type="checkbox" data-tomorrow-prep-check="medicine" ${checkMap.medicine ? "checked" : ""} /><span>舌下・ココア・カプセルを済ませたことの報告</span></label>
+        <div>
+          <p class="legend">【翌日の学校準備（${escapeHtml(targetDateHeading)}）】</p>
+        </div>
+        ${isOffDay ? '<p class="legend">明日は日曜日（または祝日）です</p>' : `
+          <label class="option-item"><input type="checkbox" data-tomorrow-prep-check="specialSchedule" ${checkMap.specialSchedule ? "checked" : ""} /><span>特殊な時間割又は休み</span></label>
+          <div class="subject-check-list ${isOffDay || checkMap.specialSchedule ? "is-disabled" : ""}">
+            ${subjectTableMarkup}
+          </div>
+        `}
+        <label class="option-item"><input type="checkbox" data-tomorrow-prep-check="calendarCheck" ${checkMap.calendarCheck ? "checked" : ""} /><span>黒ノート・カレンダーを見て「明日のやることの確認」</span></label>
+        <div>
+          <p class="legend">明日の部活動</p>
+        </div>
+        <div class="option-group tomorrow-prep-club-options">
+          <label class="option-item tomorrow-prep-club-option"><input type="radio" name="tomorrowPrepClubActivity" data-tomorrow-prep-check="clubActivity" value="club-ready" ${selectedClubActivity === "club-ready" ? "checked" : ""} /><span>部活あり・準備済（物理チェッカーで確認）</span></label>
+          <label class="option-item tomorrow-prep-club-option"><input type="radio" name="tomorrowPrepClubActivity" data-tomorrow-prep-check="clubActivity" value="club-none" ${selectedClubActivity === "club-none" ? "checked" : ""} /><span>部活なし</span></label>
+        </div>
+      </div>
+      <div class="btn-row compact-stack">
+        <button id="tomorrowPrepCompleteBtn" class="btn-main" type="button">声出し確認完了</button>
+      </div>
+    </div>
+  `);
+
+  document.querySelectorAll("input[data-tomorrow-prep-check]").forEach((input) => {
+    input.addEventListener("change", (event) => {
+      const key = String(event.target.getAttribute("data-tomorrow-prep-check") || "").trim();
+      if (!key) return;
+      const targetDateKey = getTomorrowPrepTargetDateKey();
+
+      if (key === "clubActivity") {
+        const nextValue = String(event.target.value || "").trim();
+        setTomorrowPrepCheck(targetDateKey, key, nextValue);
+        return;
+      }
+
+      const checked = Boolean(event.target.checked);
+      setTomorrowPrepCheck(targetDateKey, key, checked);
+
+      if (key === "specialSchedule") {
+        const shouldDisable = !checked && !isOffDay;
+        document.querySelectorAll("input[data-tomorrow-prep-check]").forEach((subjectInput) => {
+          const subjectKey = String(subjectInput.getAttribute("data-tomorrow-prep-check") || "");
+          if (subjectKey.startsWith("subject:") && subjectKey.includes(":")) {
+            subjectInput.disabled = shouldDisable;
+          }
+        });
+      }
+    });
+  });
+
+  document.getElementById("tomorrowPrepCompleteBtn")?.addEventListener("click", () => {
+    const task = getRunningTask();
+    if (!task || !isTomorrowPrepFinalCheckTask(task)) return;
+    if (task.status === "done") {
+      finalizeTomorrowPrepFinalCheckCompletion();
+      return;
+    }
+    openTaskCompleteConfirmDialog();
+  });
+}
+
 function renderExecution() {
   const runningTask = getRunningTask();
+  if (runningTask && isTomorrowPrepFinalCheckTask(runningTask)) {
+    renderTomorrowPrepFinalCheckScreen();
+    return;
+  }
+
   const candidates = getExecutionVisibleTasks().filter((task) => isTaskExecutionCandidate(task));
   const selectableTasks = state.executionTaskListExpanded
     ? candidates
@@ -8548,7 +9070,38 @@ function triggerExecutionStatusBarPulse() {
 function startTask(taskId) {
   if (!canExecuteCurrentHomeTasks()) return;
   const task = findTask(taskId);
-  if (!task || !isTaskExecutionCandidate(task)) return;
+  if (!task) return;
+
+  if (isTomorrowPrepFinalCheckTask(task)) {
+    const runningTask = getRunningTask();
+    if (runningTask && runningTask.id !== task.id) {
+      pauseCurrentRunningTask({ navigateHome: false, recordHistory: true });
+    }
+    state.running = {
+      ...createRunningState(),
+      taskId: task.id,
+      startedAt: Date.now(),
+      baseSeconds: typeof task.actualSeconds === "number" ? task.actualSeconds : 0,
+      isPaused: false,
+      confirmingComplete: false,
+      awaitingStartSupportConfirmation: false,
+      startSupportId: "",
+      alertAtSeconds: 0,
+      taskFinishNotifyAtMs: null,
+      nextAlertKind: "task-finish",
+      alerting: false,
+      lastAlertTarget: null
+    };
+    saveState();
+    if (state.phase !== "execution") {
+      changePhase("execution");
+      return;
+    }
+    renderExecution();
+    return;
+  }
+
+  if (!isTaskExecutionCandidate(task)) return;
 
   const runningTask = getRunningTask();
   if (runningTask && runningTask.id !== task.id) {
@@ -8778,6 +9331,14 @@ function showTaskCompleteConfirmDialog() {
 }
 
 async function openTaskCompleteConfirmDialog() {
+  const task = getRunningTask();
+  if (task && isTomorrowPrepFinalCheckTask(task)) {
+    const ok = await showTaskCompleteConfirmDialog();
+    if (!ok) return;
+    finalizeTomorrowPrepFinalCheckCompletion();
+    return;
+  }
+
   const ok = await showTaskCompleteConfirmDialog();
   if (!ok) return;
   finalizeTaskCompletion();
@@ -9245,10 +9806,23 @@ function renderReturnCheck() {
     <h2>帰宅時チェック</h2>
     <div class="task-form-box">
       <div class="form-stack">
-        <div><label for="homeworkAnswer">宿題・課題・プリントの有無 <span style="color:#d32f2f;font-weight:700;">（カレンダー、アプリに登録！！）</span></label><input id="homeworkAnswer" type="text" value="${escapeHtml(state.returnCheck.answers.homework)}" placeholder="例: あり / なし" /></div>
+        <div>
+          <p class="legend">宿題・課題を黒ノートに</p>
+          <div class="option-group">
+            <label class="option-item"><input type="radio" name="homeworkStatusAnswer" value="written" ${state.returnCheck.answers.homeworkStatus === "written" ? "checked" : ""} />記載済</label>
+            <label class="option-item"><input type="radio" name="homeworkStatusAnswer" value="todo" ${state.returnCheck.answers.homeworkStatus === "todo" ? "checked" : ""} />まだなのですぐ書く</label>
+            <label class="option-item"><input type="radio" name="homeworkStatusAnswer" value="none" ${state.returnCheck.answers.homeworkStatus === "none" ? "checked" : ""} />本日無し</label>
+          </div>
+        </div>
+        <div>
+          <p class="legend">学校で配布されたプリント</p>
+          <div class="option-group">
+            <label class="option-item"><input type="radio" name="printStatusAnswer" value="got" ${state.returnCheck.answers.printStatus === "got" ? "checked" : ""} />もらった</label>
+            <label class="option-item"><input type="radio" name="printStatusAnswer" value="none" ${state.returnCheck.answers.printStatus === "none" ? "checked" : ""} />本日無し</label>
+          </div>
+        </div>
         <div><label for="troubleAnswer">共有事項、困ったことの報告</label><input id="troubleAnswer" type="text" value="${escapeHtml(state.returnCheck.answers.trouble)}" placeholder="例: あり（内容） / なし" /></div>
         <div><label for="replyAnswer">家庭教師・親への返信（依頼されたことの回答）</label><input id="replyAnswer" type="text" value="${escapeHtml(state.returnCheck.answers.reply)}" placeholder="例: LINEで返信した" /></div>
-        <div><label for="delayReasonAnswer">帰宅が遅れた理由</label><input id="delayReasonAnswer" type="text" value="${escapeHtml(state.returnCheck.answers.delayReason)}" placeholder="例: 部活が長引いた / 交通が混んでいた" /></div>
         ${shouldShowClubQuestion ? `
         <div>
           <p class="legend">今日は部活動の日でしたか？</p>
@@ -9276,11 +9850,23 @@ function renderReturnCheck() {
     const ok = await copyToClipboard(refreshCopyText());
     if (copyMsgEl) copyMsgEl.textContent = ok ? "コピーしました" : "コピーに失敗しました";
   });
-  document.getElementById("homeworkAnswer").addEventListener("input", (e) => {
-    if (shouldSkipInputWhileComposing(e)) return;
-    state.returnCheck.answers.homework = e.target.value;
-    saveState();
-    refreshCopyText();
+  document.querySelectorAll("input[name='homeworkStatusAnswer']").forEach((input) => {
+    input.addEventListener("change", (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLInputElement)) return;
+      state.returnCheck.answers.homeworkStatus = target.value;
+      saveState();
+      refreshCopyText();
+    });
+  });
+  document.querySelectorAll("input[name='printStatusAnswer']").forEach((input) => {
+    input.addEventListener("change", (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLInputElement)) return;
+      state.returnCheck.answers.printStatus = target.value;
+      saveState();
+      refreshCopyText();
+    });
   });
   document.getElementById("troubleAnswer").addEventListener("input", (e) => {
     if (shouldSkipInputWhileComposing(e)) return;
@@ -9291,12 +9877,6 @@ function renderReturnCheck() {
   document.getElementById("replyAnswer").addEventListener("input", (e) => {
     if (shouldSkipInputWhileComposing(e)) return;
     state.returnCheck.answers.reply = e.target.value;
-    saveState();
-    refreshCopyText();
-  });
-  document.getElementById("delayReasonAnswer")?.addEventListener("input", (e) => {
-    if (shouldSkipInputWhileComposing(e)) return;
-    state.returnCheck.answers.delayReason = e.target.value;
     saveState();
     refreshCopyText();
   });
@@ -9314,24 +9894,65 @@ function renderReturnCheck() {
 
 function buildReturnCheckCopyText() {
   const a = state.returnCheck.answers;
+  const homeworkStatusLabel = a.homeworkStatus === "written"
+    ? "記載済"
+    : a.homeworkStatus === "todo"
+      ? "まだなのですぐ書く"
+      : a.homeworkStatus === "none"
+        ? "本日無し"
+        : "(未選択)";
+  const printStatusLabel = a.printStatus === "got"
+    ? "もらった"
+    : a.printStatus === "none"
+      ? "本日無し"
+      : "(未選択)";
   return [
     "【帰宅時チェック】",
-    `宿題・課題・プリントの有無（カレンダー、アプリに登録！！）: ${a.homework || "(未入力)"}`,
+    `宿題・課題を黒ノートに: ${homeworkStatusLabel}`,
+    `学校で配布されたプリント: ${printStatusLabel}`,
     `共有事項、困ったことの報告: ${a.trouble || "(未入力)"}`,
     `家庭教師・親への返信（依頼されたことの回答）: ${a.reply || "(未入力)"}`,
-    `帰宅が遅れた理由: ${a.delayReason || "(未入力)"}`,
     `部活動の日: ${a.clubActivityDay === "yes" ? "はい" : a.clubActivityDay === "no" ? "いいえ" : "(未選択)"}`
   ].join("\n");
 }
 
 function finishReturnCheck() {
   const a = state.returnCheck.answers;
+  const homeworkStatusLabel = a.homeworkStatus === "written"
+    ? "記載済"
+    : a.homeworkStatus === "todo"
+      ? "まだなのですぐ書く"
+      : a.homeworkStatus === "none"
+        ? "本日無し"
+        : "(未選択)";
+  const printStatusLabel = a.printStatus === "got"
+    ? "もらった"
+    : a.printStatus === "none"
+      ? "本日無し"
+      : "(未選択)";
+
+  if (!["written", "todo", "none"].includes(a.homeworkStatus)) {
+    window.alert("宿題・課題を黒ノートにを選択してください。");
+    return;
+  }
+  if (!["got", "none"].includes(a.printStatus)) {
+    window.alert("学校で配布されたプリントを選択してください。");
+    return;
+  }
+
+  const alertDateKey = getTodayKeyJst();
+  if (["written", "todo"].includes(a.homeworkStatus)) {
+    upsertReturnCheckHomeworkAlert(alertDateKey);
+  } else {
+    clearReturnCheckHomeworkAlert(alertDateKey);
+  }
+
   state.returnCheck.reportText = [
     "【帰宅後報告】",
-    `宿題: ${a.homework || "(未入力)"}`,
+    `宿題・課題を黒ノートに: ${homeworkStatusLabel}`,
+    `学校で配布されたプリント: ${printStatusLabel}`,
     `困ったこと: ${a.trouble || "(未入力)"}`,
     `返信: ${a.reply || "(未入力)"}`,
-    `帰宅が遅れた理由: ${a.delayReason || "(未入力)"}`,
     `部活動の日: ${a.clubActivityDay === "yes" ? "はい" : a.clubActivityDay === "no" ? "いいえ" : "(未選択)"}`
   ].join("\n");
   state.clubAfterCheck = normalizeClubAfterCheckState({
@@ -9674,6 +10295,101 @@ function confirmLargeActualGapBeforeSend() {
   ].join("\n"));
 }
 
+function getDepartureCheckSelectionOptions(kind) {
+  return kind === "readiness"
+    ? [
+        { value: "done", label: "完了" },
+        { value: "none", label: "なし" }
+      ]
+    : [
+        { value: "ready", label: "準備済" },
+        { value: "none", label: "なし" }
+      ];
+}
+
+function getDepartureCheckAnswerMap() {
+  if (!state.departureCheck || typeof state.departureCheck.answerMap !== "object") {
+    state.departureCheck.answerMap = {};
+  }
+  return state.departureCheck.answerMap;
+}
+
+function getDepartureCheckSelection(itemText) {
+  return String(getDepartureCheckAnswerMap()[itemText] || "");
+}
+
+function setDepartureCheckSelection(itemText, value) {
+  const safeValue = value === "done" || value === "none" || value === "ready" ? value : "";
+  const map = getDepartureCheckAnswerMap();
+  if (!safeValue) {
+    delete map[itemText];
+  } else {
+    map[itemText] = safeValue;
+  }
+  state.departureCheck.answerMap = map;
+  saveState();
+}
+
+function resetDepartureCheckForCurrentDate() {
+  const currentDateKey = normalizeTaskDateKey(state.dateKey) || getTodayKeyJst();
+  const storedDateKey = normalizeTaskDateKey(state.departureCheck.dateKey) || currentDateKey;
+  if (storedDateKey !== currentDateKey) {
+    state.departureCheck.answerMap = {};
+    state.departureCheck.phoneChecked = false;
+    state.departureCheck.dateKey = currentDateKey;
+    state.departureCheck.completedIndices = [];
+    state.departureCheck.remainingIndices = Array.from({ length: DEPARTURE_CHECK_ITEMS.length }, (_, idx) => idx);
+    state.departureCheck.done = false;
+    saveState();
+  }
+}
+
+function canCompleteDepartureCheck() {
+  const answers = getDepartureCheckAnswerMap();
+  const readinessDone = DEPARTURE_CHECK_READINESS_ITEMS.every((item) => Boolean(answers[item]));
+  const belongingsDone = DEPARTURE_CHECK_BELONGINGS_ITEMS.every((item) => Boolean(answers[item]));
+  const phoneDone = Boolean(state.departureCheck.phoneChecked);
+  return readinessDone && belongingsDone && phoneDone;
+}
+
+function makeDepartureCheckItemKey(itemText, kind) {
+  const safeText = String(itemText || "").trim();
+  const codeHex = Array.from(safeText)
+    .map((char) => char.charCodeAt(0).toString(16).padStart(4, "0"))
+    .join("");
+  return `departure-check-${kind}-${codeHex || "item"}`;
+}
+
+function renderDepartureCheckTableRow(itemText, kind = "readiness") {
+  const options = getDepartureCheckSelectionOptions(kind);
+  const selectedValue = getDepartureCheckSelection(itemText);
+  const inputName = makeDepartureCheckItemKey(itemText, kind);
+  return `
+    <tr>
+      <th scope="row" class="departure-check-item-name">${escapeHtml(itemText)}</th>
+      ${options.map((option) => {
+        const inputId = `${inputName}-${option.value}`;
+        return `
+        <td class="departure-check-choice-cell">
+          <label class="departure-check-choice-option" aria-label="${escapeHtml(option.label)}">
+            <input
+              id="${inputId}"
+              type="radio"
+              name="${escapeHtml(inputName)}"
+              value="${option.value}"
+              ${selectedValue === option.value ? "checked" : ""}
+              data-departure-check-item="${escapeHtml(itemText)}"
+              data-departure-check-value="${option.value}"
+            />
+            <span class="sr-only">${escapeHtml(option.label)}</span>
+          </label>
+        </td>
+      `;
+      }).join("")}
+    </tr>
+  `;
+}
+
 function renderDepartureCheck() {
   if (!hasPendingDepartureCheck()) {
     state.phase = "home";
@@ -9681,6 +10397,7 @@ function renderDepartureCheck() {
     return renderHome();
   }
 
+  resetDepartureCheckForCurrentDate();
   normalizeDepartureCheckQueue();
   const departureDisplayDateKey = getCurrentHomeDateKey();
   const belongingsSummary = getBelongingsSummaryForDate(departureDisplayDateKey);
@@ -9694,76 +10411,101 @@ function renderDepartureCheck() {
     return renderHome();
   }
 
-  const currentIndex = queue[0];
-  const checklistCardHtml = typeof currentIndex === "number"
-    ? `
-    <div class="task-card checklist-card">
-      <p>${currentIndex + 1}. ${DEPARTURE_CHECK_ITEMS[currentIndex]}</p>
-      <div class="btn-row split compact-stack">
-        <button id="confirmDepartureItemBtn" class="btn-main" type="button">確認した</button>
-        <button id="stillDepartureItemBtn" class="btn-quiet" type="button">まだ</button>
-      </div>
-    </div>
-    `
-    : `
-    <div class="task-card checklist-card">
-      <p>固定チェック項目は完了です。持ち物チェックを完了してください。</p>
-    </div>
-    `;
+  const readinessOptions = getDepartureCheckSelectionOptions("readiness");
+  const belongingsOptions = getDepartureCheckSelectionOptions("belongings");
+  const readinessHeader = readinessOptions.map((option) => `<th class="departure-check-option-header">${escapeHtml(option.label)}</th>`).join("");
+  const belongingsHeader = belongingsOptions.map((option) => `<th class="departure-check-option-header">${escapeHtml(option.label)}</th>`).join("");
 
-  const progressRows = DEPARTURE_CHECK_ITEMS.map((item, itemIndex) => {
-    const status = Array.isArray(state.departureCheck.completedIndices) && state.departureCheck.completedIndices.includes(itemIndex) ? "済" : "未";
-    return `<li>${item} <span class="status-chip">${status}</span></li>`;
-  }).join("");
-  const belongingsRows = renderDepartureBelongingsChecklist([
-    ...belongingsSummary.autoItems.map((item) => item.name),
-    ...belongingsSummary.manualItems
-  ]);
   renderScreen(`
     <h2>出発前チェック</h2>
-    <div class="task-card">
-      <p>📅 今日の予定</p>
-      <p>出発 ${formatTimeForDisplay(state.planTimes.departure)}</p>
-      <p>帰宅 ${formatTimeForDisplay(state.planTimes.returnHome)}</p>
+    <div class="task-card departure-check-card departure-check-summary-card">
+      <div class="departure-check-summary-row">
+        <span class="departure-check-summary-label">今日の予定</span>
+        <span>出発 ${formatTimeForDisplay(state.planTimes.departure)}</span>
+        <span>帰宅 ${formatTimeForDisplay(state.planTimes.returnHome)}</span>
+      </div>
     </div>
-    <div class="task-card">
-      <p>🎒 今日の持ち物</p>
-      <ul class="confirm-list">${belongingsRows}</ul>
+    <div class="task-card departure-check-card">
+      <h3>① 身支度・行動確認</h3>
+      <table class="departure-check-table">
+        <thead>
+          <tr>
+            <th class="departure-check-item-header">項目</th>
+            ${readinessHeader}
+          </tr>
+        </thead>
+        <tbody>
+          ${DEPARTURE_CHECK_READINESS_ITEMS.map((item) => renderDepartureCheckTableRow(item, "readiness")).join("")}
+        </tbody>
+      </table>
     </div>
-    ${checklistCardHtml}
-    <div class="task-card">
-      <p class="helper">確認状況</p>
-      <ul class="confirm-list">${progressRows}</ul>
+    <div class="task-card departure-check-card">
+      <h3>② 持ち物の声出し確認</h3>
+      <p class="helper departure-check-helper">現物を目視・指差し・声出しで確認すること</p>
+      <table class="departure-check-table departure-check-table-belongings">
+        <thead>
+          <tr>
+            <th class="departure-check-item-header departure-check-item-header-belongings">持ち物</th>
+            <th class="departure-check-option-header">準備済</th>
+            <th class="departure-check-option-header">なし</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${DEPARTURE_CHECK_BELONGINGS_ITEMS.map((item) => renderDepartureCheckTableRow(item, "belongings")).join("")}
+        </tbody>
+      </table>
+    </div>
+    <div class="task-card departure-check-card">
+      <h3>③ 出発直前</h3>
+      <label class="departure-check-final-row">
+        <input type="checkbox" id="departurePhoneCheckBox" ${state.departureCheck.phoneChecked ? "checked" : ""} />
+        <span>${escapeHtml(DEPARTURE_CHECK_FINAL_ITEM)}</span>
+      </label>
+      <div class="btn-row compact-stack">
+        <button id="departNowBtn" class="btn-main" type="button" ${canCompleteDepartureCheck() ? "" : "disabled"}>出発</button>
+      </div>
     </div>
     <div class="btn-row compact-stack">
       <button id="backHomeFromDepartureBtn" class="btn-quiet" type="button">ホームへ戻る</button>
     </div>
   `);
 
-  if (typeof currentIndex === "number") {
-    document.getElementById("confirmDepartureItemBtn").addEventListener("click", () => {
-      markDepartureItemDone(currentIndex);
-      saveState();
-      renderDepartureCheck();
-    });
-    document.getElementById("stillDepartureItemBtn").addEventListener("click", () => {
-      rotateDepartureItem(currentIndex);
-      saveState();
-      renderDepartureCheck();
-    });
-  }
-  document.querySelectorAll("input[data-belonging-check]").forEach((input) => {
-    input.addEventListener("change", () => {
-      const name = decodeURIComponent(String(input.dataset.belongingCheck || ""));
-      if (!name) return;
-      state.departureCheck.belongingChecked[name] = Boolean(input.checked);
-      recomputeDepartureCheckCompletion(belongingsSummary.mergedItems);
-      saveState();
-      if (state.departureCheck.done) {
-        renderDepartureCheck();
-      }
+  document.querySelectorAll("input[data-departure-check-item]").forEach((input) => {
+    input.addEventListener("change", (event) => {
+      const itemText = String(event.target.getAttribute("data-departure-check-item") || "");
+      const value = String(event.target.getAttribute("data-departure-check-value") || "");
+      if (!itemText) return;
+      setDepartureCheckSelection(itemText, value);
+      const btn = document.getElementById("departNowBtn");
+      if (btn) btn.disabled = !canCompleteDepartureCheck();
     });
   });
+
+  const phoneCheckBox = document.getElementById("departurePhoneCheckBox");
+  phoneCheckBox?.addEventListener("change", (event) => {
+    state.departureCheck.phoneChecked = Boolean(event.target.checked);
+    const btn = document.getElementById("departNowBtn");
+    if (btn) btn.disabled = !canCompleteDepartureCheck();
+    saveState();
+  });
+
+  document.getElementById("departNowBtn")?.addEventListener("click", () => {
+    if (!canCompleteDepartureCheck()) {
+      setUiNotice("error", "全ての確認を完了してから出発してください。", { autoHideMs: 2200 });
+      return;
+    }
+    state.departureCheck.remainingIndices = [];
+    state.departureCheck.completedIndices = DEPARTURE_CHECK_ITEMS.map((_, index) => index);
+    state.departureCheck.done = true;
+    state.departureCheck.activatedOnce = true;
+    state.departureCheck.lastAutoPromptAt = 0;
+    const departureCompletedEvent = appendHistoryEvent({ category: "check", type: HISTORY_EVENT_TYPE_CHECK_DEPARTURE_COMPLETED });
+    state.departureCheck.completedAtMs = Number(departureCompletedEvent?.occurredAtMs || 0);
+    state.departureCheck.completedAtTimeLabel = String(departureCompletedEvent?.timeLabel || "");
+    saveState();
+    renderHome();
+  });
+
   document.getElementById("backHomeFromDepartureBtn").addEventListener("click", goHome);
 }
 
@@ -9794,9 +10536,10 @@ function normalizeDepartureCheckState(raw) {
     ? Array.from(new Set(base.completedIndices.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n < DEPARTURE_CHECK_ITEMS.length)))
     : [];
 
-  // Keep progress status consistent: any item still in the queue must be treated as pending.
   const remainingSet = new Set(base.remainingIndices);
   base.completedIndices = base.completedIndices.filter((idx) => !remainingSet.has(idx));
+  base.answerMap = base.answerMap && typeof base.answerMap === "object" ? { ...base.answerMap } : {};
+  base.phoneChecked = Boolean(base.phoneChecked);
   base.activatedOnce = Boolean(base.activatedOnce);
   base.belongingChecked = base.belongingChecked && typeof base.belongingChecked === "object" ? { ...base.belongingChecked } : {};
   base.lastAutoPromptAt = typeof base.lastAutoPromptAt === "number" ? base.lastAutoPromptAt : 0;
@@ -10091,7 +10834,48 @@ function ensureExecutionStatusBarTimer() {
   }, 1000);
 }
 
+function clearViewportScrollLock() {
+  if (document.body) {
+    document.body.style.overflow = "";
+    document.body.style.overflowY = "";
+    document.body.style.height = "";
+    document.body.style.maxHeight = "";
+    document.body.style.position = "";
+  }
+  if (document.documentElement) {
+    document.documentElement.style.overflow = "";
+    document.documentElement.style.overflowY = "";
+    document.documentElement.style.height = "";
+    document.documentElement.style.maxHeight = "";
+    document.documentElement.style.position = "";
+  }
+}
+
+function ensureDepartureCheckViewportScroll() {
+  if (state.phase !== "departureCheck") {
+    clearViewportScrollLock();
+    return;
+  }
+  if (document.body) {
+    document.body.style.overflowY = "auto";
+    document.body.style.overflowX = "hidden";
+    document.body.style.maxHeight = "none";
+    document.body.style.height = "auto";
+  }
+  if (document.documentElement) {
+    document.documentElement.style.overflowY = "auto";
+    document.documentElement.style.overflowX = "hidden";
+    document.documentElement.style.maxHeight = "none";
+    document.documentElement.style.height = "auto";
+  }
+}
+
 function renderScreen(content) {
+  if (state.phase === "departureCheck") {
+    ensureDepartureCheckViewportScroll();
+  } else {
+    clearViewportScrollLock();
+  }
   if (state.phase !== "home") {
     if (todayLabel) todayLabel.textContent = `本日：${getTodayDisplayJst()}`;
     if (syncHeaderLabel) syncHeaderLabel.textContent = "";
@@ -10242,8 +11026,16 @@ function isRecurringPlanForWeekday(plan, weekdayKey) {
 }
 
 function getSortedPendingHomeworkTasks() {
+  const todayKey = getTodayKeyJst();
   return state.homeworkTasks
-    .filter((item) => !item.done)
+    .filter((item) => {
+      if (!item) return false;
+      if (!item.done) return true;
+      const completedAtMs = Number(item.completedAtMs) || 0;
+      const completedDateKey = normalizeTaskDateKey(item.completedDateKey)
+        || (completedAtMs > 0 ? getHistoryDateKeyFromTimestampMs(completedAtMs) : "");
+      return completedDateKey === todayKey;
+    })
     .slice()
     .sort((a, b) => {
       if (a.deadlineDate === b.deadlineDate) return a.name.localeCompare(b.name, "ja");
@@ -10252,7 +11044,7 @@ function getSortedPendingHomeworkTasks() {
 }
 
 function getHomeworkPendingCount() {
-  return state.homeworkTasks.filter((item) => !item.done).length;
+  return getSortedPendingHomeworkTasks().length;
 }
 
 function getDateKeyDayNumber(dateKey) {
@@ -10329,6 +11121,170 @@ function renderHomeMedicineSummary() {
       ${allDone ? "" : `<div class="btn-row compact-stack"><button id="openMedicineReminderBtn" class="btn-sub" type="button">確認する</button></div>`}
     </div>
   `;
+}
+
+function getHomeCompletedCheckSummaryEntries(dateKey = getTodayKeyJst()) {
+  const targetDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const entries = [];
+
+  if (state.departureCheck?.done && normalizeTaskDateKey(state.departureCheck?.dateKey || targetDateKey) === targetDateKey) {
+    entries.push({
+      kind: "departure",
+      name: "出発前チェック",
+      status: "完了",
+      completedAtMs: Number(state.departureCheck?.completedAtMs || 0),
+      completedAtLabel: String(state.departureCheck?.completedAtTimeLabel || "--:--")
+    });
+  }
+
+  if (state.returnCheck?.done && Number(state.returnCheck?.completedAtMs || 0) > 0) {
+    const checkDateKey = getHistoryDateKeyFromTimestampMs(Number(state.returnCheck.completedAtMs));
+    if (checkDateKey === targetDateKey) {
+      entries.push({
+        kind: "return",
+        name: "帰宅時チェック",
+        status: "完了",
+        completedAtMs: Number(state.returnCheck.completedAtMs || 0),
+        completedAtLabel: String(state.returnCheck.completedAtTimeLabel || formatHistoryEventTime({ occurredAtMs: state.returnCheck.completedAtMs }))
+      });
+    }
+  }
+
+  if (state.clubAfterCheck?.done && normalizeTaskDateKey(state.clubAfterCheck?.dateKey || targetDateKey) === targetDateKey) {
+    entries.push({
+      kind: "clubAfter",
+      name: "部活後チェック",
+      status: "完了",
+      completedAtMs: Number(state.clubAfterCheck?.completedAtMs || 0),
+      completedAtLabel: String(state.clubAfterCheck?.completedAtTimeLabel || "--:--")
+    });
+  }
+
+  const tomorrowPrepTask = getTasksForDate(targetDateKey).find((task) => isTomorrowPrepFinalCheckTask(task) && task.status === "done");
+  if (tomorrowPrepTask) {
+    const taskCompletedAt = Number(tomorrowPrepTask.completedAtMs || 0) || Number(tomorrowPrepTask.actualSeconds || 0) ? Date.now() : 0;
+    const historyEvent = Array.isArray(state.historyEventsByDate?.[targetDateKey])
+      ? state.historyEventsByDate[targetDateKey].find((event) => String(event?.taskId || "") === String(tomorrowPrepTask.id || "") && event?.taskNameSnapshot === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)
+      : null;
+    const completedAtMs = Number(historyEvent?.occurredAtMs || tomorrowPrepTask.completedAtMs || 0);
+    entries.push({
+      kind: "tomorrowPrep",
+      name: "明日の準備・最終確認",
+      status: "完了",
+      completedAtMs,
+      completedAtLabel: historyEvent?.timeLabel || String(tomorrowPrepTask.completedAtTimeLabel || "--:--") || "--:--"
+    });
+  }
+
+  return entries
+    .filter((entry) => Number.isFinite(Number(entry.completedAtMs)) && Number(entry.completedAtMs) > 0)
+    .sort((a, b) => Number(a.completedAtMs || 0) - Number(b.completedAtMs || 0));
+}
+
+function renderHomeCompletedCheckSummary() {
+  const todayKey = getTodayKeyJst();
+  if (normalizeTaskDateKey(getCurrentHomeDateKey()) !== todayKey) return "";
+  const entries = getHomeCompletedCheckSummaryEntries(todayKey);
+  if (!entries.length) return "";
+  return `
+    <div class="summary home-completed-check-summary">
+      <p class="home-completed-check-title">✅ 今日の完了チェック</p>
+      <div class="home-completed-check-list">
+        ${entries.map((entry) => `
+          <button type="button" class="home-completed-check-card" data-home-completed-check-kind="${escapeHtml(entry.kind)}" aria-label="${escapeHtml(entry.name)}の完了内容を確認">
+            <span class="home-completed-check-name">${escapeHtml(entry.name)}</span>
+            <span class="home-completed-check-status">${escapeHtml(entry.status)}</span>
+            <span class="home-completed-check-time">${escapeHtml(entry.completedAtLabel || "--:--")}</span>
+          </button>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function getCompletedCheckReviewMarkup(kind) {
+  if (kind === "departure") {
+    const items = [
+      ...DEPARTURE_CHECK_READINESS_ITEMS.map((itemText) => ({ label: itemText, value: getDepartureCheckSelection(itemText) })),
+      ...DEPARTURE_CHECK_BELONGINGS_ITEMS.map((itemText) => ({ label: itemText, value: getDepartureCheckSelection(itemText) }))
+    ];
+    const listHtml = items.map(({ label, value }) => `<li><span>${escapeHtml(label)}</span><strong>${escapeHtml(value === "done" || value === "ready" ? "完了" : value === "none" ? "なし" : "未入力")}</strong></li>`).join("");
+    return `
+      <h3>出発前チェック</h3>
+      <p class="home-completed-check-review-meta">完了時間：${escapeHtml(String(state.departureCheck?.completedAtTimeLabel || "--:--"))}</p>
+      <ul class="home-completed-check-review-list">${listHtml}</ul>
+      <p class="home-completed-check-review-meta">出発直前：${state.departureCheck?.phoneChecked ? "完了" : "未完了"}</p>
+    `;
+  }
+
+  if (kind === "return") {
+    const answerMap = [
+      ["宿題・課題を黒ノートに", state.returnCheck.answers.homeworkStatus === "written" ? "記載済" : state.returnCheck.answers.homeworkStatus === "todo" ? "まだなのですぐ書く" : state.returnCheck.answers.homeworkStatus === "none" ? "本日無し" : "未選択"],
+      ["学校で配布されたプリント", state.returnCheck.answers.printStatus === "got" ? "もらった" : state.returnCheck.answers.printStatus === "none" ? "本日無し" : "未選択"],
+      ["共有事項、困ったことの報告", state.returnCheck.answers.trouble || "(未入力)"],
+      ["家庭教師・親への返信", state.returnCheck.answers.reply || "(未入力)"],
+      ["部活動の日", state.returnCheck.answers.clubActivityDay === "yes" ? "はい" : state.returnCheck.answers.clubActivityDay === "no" ? "いいえ" : "未選択"]
+    ];
+    const listHtml = answerMap.map(([label, value]) => `<li><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></li>`).join("");
+    return `
+      <h3>帰宅時チェック</h3>
+      <p class="home-completed-check-review-meta">完了時間：${escapeHtml(String(state.returnCheck?.completedAtTimeLabel || "--:--"))}</p>
+      <ul class="home-completed-check-review-list">${listHtml}</ul>
+    `;
+  }
+
+  if (kind === "clubAfter") {
+    const listHtml = CLUB_AFTER_CHECK_ITEM_LABELS.map((label, index) => `<li><span>${state.clubAfterCheck?.checkedItems?.[index] ? "☑" : "□"}</span><strong>${escapeHtml(label)}</strong></li>`).join("");
+    return `
+      <h3>部活後チェック</h3>
+      <p class="home-completed-check-review-meta">完了時間：${escapeHtml(String(state.clubAfterCheck?.completedAtTimeLabel || "--:--"))}</p>
+      <ul class="home-completed-check-review-list">${listHtml}</ul>
+    `;
+  }
+
+  if (kind === "tomorrowPrep") {
+    const targetDateKey = getTomorrowPrepTargetDateKey();
+    const scheduleItems = getTomorrowPrepScheduleForDate(targetDateKey);
+    const checkMap = getTomorrowPrepCheckMap(targetDateKey);
+    const listHtml = scheduleItems.map((subject) => {
+      const itemEntries = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
+        const itemKey = `subject:${subject}:${label}`;
+        const checked = Boolean(checkMap[itemKey]);
+        return `<li><span>${checked ? "☑" : "□"}</span><strong>${escapeHtml(subject)}：${escapeHtml(label)}</strong></li>`;
+      }).join("");
+      return itemEntries;
+    }).join("");
+    return `
+      <h3>明日の準備・最終確認</h3>
+      <p class="home-completed-check-review-meta">対象日：${escapeHtml(formatHomeDateHeading(targetDateKey))}</p>
+      <ul class="home-completed-check-review-list">${listHtml}</ul>
+    `;
+  }
+
+  return "";
+}
+
+function openHomeCompletedCheckReview(kind) {
+  const reviewHtml = getCompletedCheckReviewMarkup(kind);
+  if (!reviewHtml) return;
+  const overlay = document.createElement("div");
+  overlay.className = "app-modal-overlay completed-check-review-overlay";
+  overlay.id = "completedCheckReviewOverlay";
+  overlay.innerHTML = `
+    <div class="app-modal completed-check-review-modal" role="dialog" aria-modal="true" aria-label="完了したチェックの確認">
+      ${reviewHtml}
+      <div class="btn-row compact-stack">
+        <button type="button" class="btn-main" data-close-completed-check-review>閉じる</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  overlay.querySelectorAll("[data-close-completed-check-review]").forEach((button) => {
+    button.addEventListener("click", () => overlay.remove());
+  });
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) overlay.remove();
+  });
 }
 
 function buildDateKeyFromDate(date) {
