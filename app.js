@@ -160,11 +160,11 @@ const TOMORROW_PREP_SCHEDULE_BY_WEEKDAY = {
   sun: []
 };
 const DEPARTURE_CHECK_READINESS_ITEMS = [
-  "保湿クリーム",
+  "保湿クリーム（朝顔洗ったらすぐ）",
   "LINEの確認",
   "今日の予定（カレンダー・黒ノート・アプリ）",
   "コンタクト",
-  "身だしなみ",
+  "身だしなみ（寝ぐせ　歯磨き）",
   "日焼け止め（部活の日）",
   "テーブルに物は残っていないか"
 ];
@@ -10317,21 +10317,40 @@ function canCompleteDepartureCheck() {
   return readinessDone && belongingsDone && phoneDone;
 }
 
+function makeDepartureCheckItemKey(itemText, kind) {
+  const safeText = String(itemText || "").trim();
+  const codeHex = Array.from(safeText)
+    .map((char) => char.charCodeAt(0).toString(16).padStart(4, "0"))
+    .join("");
+  return `departure-check-${kind}-${codeHex || "item"}`;
+}
+
 function renderDepartureCheckTableRow(itemText, kind = "readiness") {
   const options = getDepartureCheckSelectionOptions(kind);
   const selectedValue = getDepartureCheckSelection(itemText);
-  const inputName = `departure-check-${itemText.replace(/[^a-zA-Z0-9]/g, "-")}`;
+  const inputName = makeDepartureCheckItemKey(itemText, kind);
   return `
     <tr>
       <th scope="row" class="departure-check-item-name">${escapeHtml(itemText)}</th>
-      ${options.map((option) => `
+      ${options.map((option) => {
+        const inputId = `${inputName}-${option.value}`;
+        return `
         <td class="departure-check-choice-cell">
           <label class="departure-check-choice-option" aria-label="${escapeHtml(option.label)}">
-            <input type="radio" name="${escapeHtml(inputName)}" value="${option.value}" ${selectedValue === option.value ? "checked" : ""} data-departure-check-item="${escapeHtml(itemText)}" data-departure-check-value="${option.value}" />
+            <input
+              id="${inputId}"
+              type="radio"
+              name="${escapeHtml(inputName)}"
+              value="${option.value}"
+              ${selectedValue === option.value ? "checked" : ""}
+              data-departure-check-item="${escapeHtml(itemText)}"
+              data-departure-check-value="${option.value}"
+            />
             <span class="sr-only">${escapeHtml(option.label)}</span>
           </label>
         </td>
-      `).join("")}
+      `;
+      }).join("")}
     </tr>
   `;
 }
