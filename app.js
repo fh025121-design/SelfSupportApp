@@ -10809,7 +10809,23 @@ function ensureExecutionStatusBarTimer() {
   }, 1000);
 }
 
+function resetViewportScrollState() {
+  if (document.body) {
+    document.body.style.overflow = "";
+    document.body.style.overflowY = "";
+    document.body.style.height = "";
+    document.body.style.position = "";
+  }
+  if (document.documentElement) {
+    document.documentElement.style.overflow = "";
+    document.documentElement.style.overflowY = "";
+    document.documentElement.style.height = "";
+    document.documentElement.style.position = "";
+  }
+}
+
 function renderScreen(content) {
+  resetViewportScrollState();
   if (state.phase !== "home") {
     if (todayLabel) todayLabel.textContent = `本日：${getTodayDisplayJst()}`;
     if (syncHeaderLabel) syncHeaderLabel.textContent = "";
