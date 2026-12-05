@@ -10267,7 +10267,7 @@ function getDepartureCheckSelectionOptions(kind) {
         { value: "none", label: "なし" }
       ]
     : [
-        { value: "ready", label: "あり・準備済" },
+        { value: "ready", label: "準備済" },
         { value: "none", label: "なし" }
       ];
 }
@@ -10388,11 +10388,12 @@ function renderDepartureCheck() {
     <div class="task-card departure-check-card">
       <h3>② 持ち物の声出し確認</h3>
       <p class="helper departure-check-helper">現物を目視・指差し・声出しで確認すること</p>
-      <table class="departure-check-table">
+      <table class="departure-check-table departure-check-table-belongings">
         <thead>
           <tr>
-            <th class="departure-check-item-header">項目</th>
-            ${belongingsHeader}
+            <th class="departure-check-item-header departure-check-item-header-belongings">持ち物</th>
+            <th class="departure-check-option-header">準備済</th>
+            <th class="departure-check-option-header">なし</th>
           </tr>
         </thead>
         <tbody>

@@ -1601,7 +1601,7 @@ button:disabled {
   background: #f4f7fb;
   color: #1a1a1a;
   font-weight: 900;
-  padding: 6px 4px;
+  padding: 5px 3px;
   border-bottom: 1px solid var(--line);
   text-align: center;
   white-space: nowrap;
@@ -1611,7 +1611,7 @@ button:disabled {
 .departure-check-table td {
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
-  padding: 4px 3px;
+  padding: 3px 2px;
   vertical-align: middle;
   text-align: center;
 }
@@ -1636,20 +1636,26 @@ button:disabled {
 }
 
 .departure-check-option-header {
-  min-width: 64px;
+  min-width: 62px;
   width: 18%;
+}
+
+.departure-check-item-header-belongings {
+  width: 46%;
+  text-align: left;
+  padding-left: 8px;
 }
 
 .departure-check-choice-cell {
   width: 18%;
-  padding: 2px 3px;
+  padding: 2px 2px;
 }
 
 .departure-check-choice-option {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 26px;
+  min-height: 22px;
   cursor: pointer;
   border-radius: 6px;
 }
