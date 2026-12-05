@@ -10323,17 +10323,15 @@ function renderDepartureCheckTableRow(itemText, kind = "readiness") {
   const inputName = `departure-check-${itemText.replace(/[^a-zA-Z0-9]/g, "-")}`;
   return `
     <tr>
-      <td>${escapeHtml(itemText)}</td>
-      <td>
-        <div class="departure-check-choice-row">
-          ${options.map((option) => `
-            <label class="departure-check-choice-option">
-              <input type="radio" name="${escapeHtml(inputName)}" value="${option.value}" ${selectedValue === option.value ? "checked" : ""} data-departure-check-item="${escapeHtml(itemText)}" data-departure-check-value="${option.value}" />
-              <span>${escapeHtml(option.label)}</span>
-            </label>
-          `).join("")}
-        </div>
-      </td>
+      <th scope="row" class="departure-check-item-name">${escapeHtml(itemText)}</th>
+      ${options.map((option) => `
+        <td class="departure-check-choice-cell">
+          <label class="departure-check-choice-option" aria-label="${escapeHtml(option.label)}">
+            <input type="radio" name="${escapeHtml(inputName)}" value="${option.value}" ${selectedValue === option.value ? "checked" : ""} data-departure-check-item="${escapeHtml(itemText)}" data-departure-check-value="${option.value}" />
+            <span class="sr-only">${escapeHtml(option.label)}</span>
+          </label>
+        </td>
+      `).join("")}
     </tr>
   `;
 }
@@ -10359,16 +10357,29 @@ function renderDepartureCheck() {
     return renderHome();
   }
 
+  const readinessOptions = getDepartureCheckSelectionOptions("readiness");
+  const belongingsOptions = getDepartureCheckSelectionOptions("belongings");
+  const readinessHeader = readinessOptions.map((option) => `<th class="departure-check-option-header">${escapeHtml(option.label)}</th>`).join("");
+  const belongingsHeader = belongingsOptions.map((option) => `<th class="departure-check-option-header">${escapeHtml(option.label)}</th>`).join("");
+
   renderScreen(`
     <h2>出発前チェック</h2>
-    <div class="task-card departure-check-card">
-      <p>📅 今日の予定</p>
-      <p>出発 ${formatTimeForDisplay(state.planTimes.departure)}</p>
-      <p>帰宅 ${formatTimeForDisplay(state.planTimes.returnHome)}</p>
+    <div class="task-card departure-check-card departure-check-summary-card">
+      <div class="departure-check-summary-row">
+        <span class="departure-check-summary-label">今日の予定</span>
+        <span>出発 ${formatTimeForDisplay(state.planTimes.departure)}</span>
+        <span>帰宅 ${formatTimeForDisplay(state.planTimes.returnHome)}</span>
+      </div>
     </div>
     <div class="task-card departure-check-card">
       <h3>① 身支度・行動確認</h3>
       <table class="departure-check-table">
+        <thead>
+          <tr>
+            <th class="departure-check-item-header">項目</th>
+            ${readinessHeader}
+          </tr>
+        </thead>
         <tbody>
           ${DEPARTURE_CHECK_READINESS_ITEMS.map((item) => renderDepartureCheckTableRow(item, "readiness")).join("")}
         </tbody>
@@ -10376,8 +10387,14 @@ function renderDepartureCheck() {
     </div>
     <div class="task-card departure-check-card">
       <h3>② 持ち物の声出し確認</h3>
-      <p class="helper">現物を目視・指差し・声出しで確認すること</p>
+      <p class="helper departure-check-helper">現物を目視・指差し・声出しで確認すること</p>
       <table class="departure-check-table">
+        <thead>
+          <tr>
+            <th class="departure-check-item-header">項目</th>
+            ${belongingsHeader}
+          </tr>
+        </thead>
         <tbody>
           ${DEPARTURE_CHECK_BELONGINGS_ITEMS.map((item) => renderDepartureCheckTableRow(item, "belongings")).join("")}
         </tbody>
