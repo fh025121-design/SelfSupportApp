@@ -8509,9 +8509,9 @@ function renderTomorrowPrepFinalCheckScreen() {
         <div>
           <p class="legend">明日の部活動</p>
         </div>
-        <div class="option-group compact-options">
-          <label class="option-item"><input type="radio" name="tomorrowPrepClubActivity" data-tomorrow-prep-check="clubActivity" value="club-ready" ${selectedClubActivity === "club-ready" ? "checked" : ""} /><span>部活あり・準備済（物理チェッカーで確認）</span></label>
-          <label class="option-item"><input type="radio" name="tomorrowPrepClubActivity" data-tomorrow-prep-check="clubActivity" value="club-none" ${selectedClubActivity === "club-none" ? "checked" : ""} /><span>部活なし</span></label>
+        <div class="option-group tomorrow-prep-club-options">
+          <label class="option-item tomorrow-prep-club-option"><input type="radio" name="tomorrowPrepClubActivity" data-tomorrow-prep-check="clubActivity" value="club-ready" ${selectedClubActivity === "club-ready" ? "checked" : ""} /><span>部活あり・準備済（物理チェッカーで確認）</span></label>
+          <label class="option-item tomorrow-prep-club-option"><input type="radio" name="tomorrowPrepClubActivity" data-tomorrow-prep-check="clubActivity" value="club-none" ${selectedClubActivity === "club-none" ? "checked" : ""} /><span>部活なし</span></label>
         </div>
       </div>
       <div class="btn-row compact-stack">
