@@ -588,8 +588,59 @@ function createReviewState() {
     pendingIds: [],
     index: 0,
     pendingAction: null,
-    draftMemo: ""
+    draftMemo: "",
+    resumeFromCarryover: false,
+    carryoverSourceDateKey: ""
   };
+}
+
+function getCarryoverReviewInfo() {
+  const pending = state.previousDayPending;
+  if (!pending) return null;
+  const prevDateKey = normalizeTaskDateKey(pending.dateKey)
+    || normalizeTaskDateKey(pending.summary?.dateKey)
+    || "";
+  const unfinished = Number(pending.summary?.unfinished || 0);
+  if (!prevDateKey || unfinished <= 0) return null;
+  return {
+    prevDateKey,
+    unfinished,
+    total: Number(pending.summary?.total || 0)
+  };
+}
+
+function getCarryoverReviewTaskIds() {
+  const carryoverInfo = getCarryoverReviewInfo();
+  const prevDateKey = carryoverInfo ? carryoverInfo.prevDateKey : normalizeTaskDateKey(state.review?.carryoverSourceDateKey) || "";
+  if (!prevDateKey) return [];
+  return getTasksForDate(prevDateKey)
+    .filter((task) => task && ["pending", "paused"].includes(task.status))
+    .map((task) => task.id);
+}
+
+function openCarryoverReviewFlow() {
+  const carryoverInfo = getCarryoverReviewInfo();
+  const reviewTaskIds = getCarryoverReviewTaskIds();
+  const sourceDateKey = carryoverInfo ? carryoverInfo.prevDateKey : normalizeTaskDateKey(state.review?.carryoverSourceDateKey) || "";
+
+  state.review = {
+    ...createReviewState(),
+    pendingIds: reviewTaskIds,
+    index: 0,
+    pendingAction: null,
+    draftMemo: "",
+    resumeFromCarryover: true,
+    carryoverSourceDateKey: sourceDateKey
+  };
+  if (state.review.pendingIds.length === 0 && sourceDateKey) {
+    const fallbackTasks = getTasksForDate(sourceDateKey)
+      .filter((task) => task && ["pending", "paused"].includes(task.status))
+      .map((task) => task.id);
+    state.review.pendingIds = fallbackTasks;
+  }
+  state.phase = "review";
+  saveState();
+  render();
 }
 
 function createDepartureCheckState() {
@@ -1287,6 +1338,89 @@ function buildCarryoverHomeworkTasks(previousState) {
     .map((item) => structuredClone(item));
 }
 
+function createPreviousDayReport(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  return {
+    dateKey: normalizedDateKey,
+    medicineReminder: createMedicineReminderState(normalizedDateKey),
+    delayReason: "",
+    improvement: "",
+    completed: false,
+    completionType: "normal",
+    completedAtMs: 0
+  };
+}
+
+function normalizePreviousDayReport(raw, fallbackDateKey = getTodayKeyJst()) {
+  const fallback = createPreviousDayReport(fallbackDateKey);
+  const base = { ...fallback, ...(raw || {}) };
+  const dateKey = normalizeTaskDateKey(base.dateKey) || normalizeTaskDateKey(fallbackDateKey) || getTodayKeyJst();
+  base.dateKey = dateKey;
+  base.medicineReminder = normalizeMedicineReminderState(base.medicineReminder, dateKey);
+  base.delayReason = ["sleep", "schedule", "health", "forget", "other", "none"].includes(base.delayReason)
+    ? base.delayReason
+    : "";
+  base.improvement = String(base.improvement || "").trim();
+  base.completed = Boolean(base.completed);
+  base.completionType = base.completionType === "overdue" ? "overdue" : "normal";
+  base.completedAtMs = Number.isFinite(Number(base.completedAtMs)) ? Math.max(0, Number(base.completedAtMs)) : 0;
+  return base;
+}
+
+function getDateKeyDeltaDays(startDateKey, endDateKey) {
+  const start = new Date(`${startDateKey}T00:00:00+09:00`);
+  const end = new Date(`${endDateKey}T00:00:00+09:00`);
+  return Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
+}
+
+function isPreviousDayReportInScope(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey);
+  if (!normalizedDateKey) return false;
+  const todayKey = getTodayKeyJst();
+  const delta = getDateKeyDeltaDays(normalizedDateKey, todayKey);
+  return delta >= 0 && delta <= 1;
+}
+
+function isPreviousDayReportExcluded(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey);
+  if (!normalizedDateKey) return true;
+  if (!isPreviousDayReportInScope(normalizedDateKey)) return true;
+  if (getWeekdayKeyByDateKey(normalizedDateKey) === "sun") return true;
+  if (isJapaneseHolidayDateKey(normalizedDateKey)) return true;
+  const skipMap = state.specialTaskChecksByDate?.[normalizedDateKey] || {};
+  if (Boolean(skipMap.specialSchedule)) return true;
+  return false;
+}
+
+function getPreviousDayReportState(dateKey = getTodayKeyJst()) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const pending = state.previousDayPending;
+  const report = pending && normalizeTaskDateKey(pending.dateKey) === normalizedDateKey
+    ? normalizePreviousDayReport(pending.report, normalizedDateKey)
+    : normalizePreviousDayReport(null, normalizedDateKey);
+  if (pending && normalizeTaskDateKey(pending.dateKey) === normalizedDateKey) {
+    pending.report = report;
+  }
+  return report;
+}
+
+function shouldShowPreviousDayReportWarning() {
+  if (!state.previousDayPending) return false;
+  const dateKey = normalizeTaskDateKey(state.previousDayPending.dateKey);
+  if (!dateKey || isPreviousDayReportExcluded(dateKey)) return false;
+  const report = getPreviousDayReportState(dateKey);
+  if (report.completed) return false;
+  const summary = state.previousDayPending?.summary || {};
+  if (Number(summary.unfinished || 0) <= 0) return false;
+  return true;
+}
+
+function resolvePreviousDayReportCompletionType(report, summary = null) {
+  const unfinishedCount = Number(summary?.unfinished || 0);
+  const delayReason = String(report?.delayReason || "").trim();
+  return unfinishedCount > 0 && delayReason ? "overdue" : "normal";
+}
+
 function resolvePlanTimesForDateRollover(previousState, todayKey = getTodayKeyJst()) {
   const defaults = createDefaultPlanTimes();
   if (!previousState || typeof previousState !== "object") return defaults;
@@ -1352,12 +1486,17 @@ function loadStateForUser(uid = currentUser?.uid || "") {
       nextState.taskNameStats = normalizeTaskNameStats(parsed.taskNameStats);
       nextState.recurringPlans = normalizeRecurringPlans(parsed.recurringPlans);
       const summary = buildPastDaySummary(parsed);
-      if (parsed.goPressedAt && !parsed.dayClosed && summary.total > 0) {
+      const priorReport = normalizePreviousDayReport(parsed.previousDayPending?.report || parsed.previousDayReport, parsed.dateKey);
+      const shouldKeepPreviousDayFlag = parsed.goPressedAt && !parsed.dayClosed && summary.total > 0 && !isPreviousDayReportExcluded(parsed.dateKey);
+      if (shouldKeepPreviousDayFlag) {
         nextState.previousDayPending = {
           dateKey: parsed.dateKey,
-          summary
+          summary,
+          report: priorReport
         };
-        nextState.phase = "previousDayEnd";
+        if (!priorReport.completed) {
+          nextState.phase = "previousDayEnd";
+        }
       }
       return applyOneTimeCurrentDayReopen(nextState, todayKey);
     }
@@ -1422,7 +1561,12 @@ function loadStateForUser(uid = currentUser?.uid || "") {
     safe.returnCheck = normalizeReturnCheckState(safe.returnCheck);
     safe.clubAfterCheck = normalizeClubAfterCheckState(safe.clubAfterCheck, todayKey);
     safe.confirmedPlan = normalizeConfirmedPlan(safe.confirmedPlan);
-    safe.previousDayPending = safe.previousDayPending || null;
+    safe.previousDayPending = safe.previousDayPending && typeof safe.previousDayPending === "object"
+      ? {
+        ...safe.previousDayPending,
+        report: normalizePreviousDayReport(safe.previousDayPending.report, safe.previousDayPending.dateKey || todayKey)
+      }
+      : null;
     safe.dayClosed = Boolean(safe.dayClosed);
     safe.lastResultReportText = String(safe.lastResultReportText || "");
 
@@ -2997,52 +3141,120 @@ function enforcePriorityPhase() {
 }
 
 function renderPreviousDayEnd() {
-  const s = state.previousDayPending?.summary;
+  const pending = state.previousDayPending || { dateKey: getTodayKeyJst(), summary: { total: 0, done: 0, unfinished: 0, planned: 0, actual: 0 } };
+  const s = pending.summary || { total: 0, done: 0, unfinished: 0, planned: 0, actual: 0 };
+  const targetDateKey = normalizeTaskDateKey(pending.dateKey) || getTodayKeyJst();
+  const report = getPreviousDayReportState(targetDateKey);
+  pending.report = report;
+
   renderScreen(`
-    <h2>前日の終了処理</h2>
-    <p class="helper">前日の終了処理が未完了です。先に完了してください。</p>
+    <h2>前日分の夜の最終確認</h2>
+    <p class="helper">前日の未完了と反省を、今日のうちに終了してください。<br />この入力は前日分のデータとして保存され、当日分の予定には影響しません。</p>
     <div class="summary">
-      <p>対象日: ${escapeHtml(s?.dateKey || "-")}</p>
+      <p>対象日: ${escapeHtml(targetDateKey)}</p>
       <p>予定: ${s?.total || 0}件</p>
       <p>完了: ${s?.done || 0}件</p>
       <p>未完了: ${s?.unfinished || 0}件</p>
       <p>予定時間: ${s?.planned || 0}分</p>
       <p>実績時間: ${s?.actual || 0}分</p>
     </div>
-    <div id="prevReportText" class="report-box"></div>
-    <div class="btn-row compact-stack">
-      <button id="copyPrevEndBtn" class="btn-main" type="button">コピーして終了処理を完了</button>
+    <div class="task-form-box">
+      <div class="form-stack">
+        <div>
+          <label for="prevDayDelayReason">遅延理由</label>
+          <select id="prevDayDelayReason" required>
+            <option value="">未選択</option>
+            <option value="sleep" ${report.delayReason === "sleep" ? "selected" : ""}>睡眠不足</option>
+            <option value="schedule" ${report.delayReason === "schedule" ? "selected" : ""}>予定の立て直し不足</option>
+            <option value="health" ${report.delayReason === "health" ? "selected" : ""}>体調・病気</option>
+            <option value="forget" ${report.delayReason === "forget" ? "selected" : ""}>忘れていた</option>
+            <option value="other" ${report.delayReason === "other" ? "selected" : ""}>その他</option>
+            <option value="none" ${report.delayReason === "none" ? "selected" : ""}>遅延なし</option>
+          </select>
+        </div>
+        <div>
+          <label for="prevDayImprovement">改善策・反省</label>
+          <textarea id="prevDayImprovement" rows="4" placeholder="例: 早寝して、翌日のタスク順を前もって決める" required>${escapeHtml(report.improvement || "")}</textarea>
+        </div>
+        <div>
+          <p class="legend">薬の服用報告</p>
+          <label class="option-item"><input type="checkbox" id="prevDayMedicineBlue" ${report.medicineReminder.blue.done ? "checked" : ""} />青の薬を飲んだ</label>
+          <label class="option-item"><input type="checkbox" id="prevDayMedicineRed" ${report.medicineReminder.red.done ? "checked" : ""} />赤の薬を飲んだ</label>
+        </div>
+      </div>
+      <div class="btn-row compact-stack">
+        <button id="savePrevDayReportBtn" class="btn-main" type="button">前日分を完了として保存</button>
+      </div>
+      <p id="prevDayReportMsg" class="helper" aria-live="polite"></p>
     </div>
-    <p id="prevEndMsg" class="helper" aria-live="polite"></p>
+    <div id="prevReportText" class="report-box"></div>
   `);
 
-  const report = `【前日の結果】\n予定:${s?.total || 0}件\n完了:${s?.done || 0}件\n未完了:${s?.unfinished || 0}件\n予定時間:${s?.planned || 0}分\n実績時間:${s?.actual || 0}分`;
-  document.getElementById("prevReportText").textContent = report;
-  document.getElementById("copyPrevEndBtn").addEventListener("click", async () => {
-    const ok = await copyToClipboard(report);
-    document.getElementById("prevEndMsg").textContent = ok ? "コピーしました" : "コピーに失敗しました";
-    if (ok) {
-      const prevDateKey = state.previousDayPending?.dateKey || state.previousDayPending?.summary?.dateKey || "";
-      const summary = state.previousDayPending?.summary || null;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(prevDateKey)) {
-        state.previousDayArchive = {
-          dateKey: prevDateKey,
-          planTimes: { ...createDefaultPlanTimes() },
-          tasks: [],
-          belongingsItems: [],
-          totalPlanned: Number(summary?.planned) || 0,
-          totalActual: Number(summary?.actual) || 0
-        };
-      }
-      state.previousDayPending = null;
-      state.homeDisplayDateKey = getTodayKeyJst();
-      state.dayClosed = false;
-      state.homeViewMode = "current";
-      state.homeTaskListExpanded = false;
-      state.phase = "home";
-      saveState();
-      render();
+  const reportText = `【前日分の結果】\n対象日:${targetDateKey}\n予定:${s?.total || 0}件\n完了:${s?.done || 0}件\n未完了:${s?.unfinished || 0}件\n予定時間:${s?.planned || 0}分\n実績時間:${s?.actual || 0}分\n遅延理由:${report.delayReason || "未選択"}\n改善策:${report.improvement || "未入力"}`;
+  document.getElementById("prevReportText").textContent = reportText;
+
+  document.getElementById("prevDayMedicineBlue")?.addEventListener("change", (event) => {
+    report.medicineReminder.blue.done = Boolean(event.target.checked);
+    report.medicineReminder.blue.doneAt = report.medicineReminder.blue.done ? getCurrentJstTimeLabel() : "";
+  });
+  document.getElementById("prevDayMedicineRed")?.addEventListener("change", (event) => {
+    report.medicineReminder.red.done = Boolean(event.target.checked);
+    report.medicineReminder.red.doneAt = report.medicineReminder.red.done ? getCurrentJstTimeLabel() : "";
+  });
+
+  document.getElementById("savePrevDayReportBtn").addEventListener("click", () => {
+    const delayReasonEl = document.getElementById("prevDayDelayReason");
+    const improvementEl = document.getElementById("prevDayImprovement");
+    const msgEl = document.getElementById("prevDayReportMsg");
+    const nextDelayReason = String(delayReasonEl?.value || "").trim();
+    const nextImprovement = String(improvementEl?.value || "").trim();
+
+    if (Number(s?.unfinished || 0) > 0 && !nextDelayReason) {
+      msgEl.textContent = "遅延理由を選択してください。";
+      return;
     }
+    if (Number(s?.unfinished || 0) > 0 && !nextImprovement) {
+      msgEl.textContent = "改善策・反省を入力してください。";
+      return;
+    }
+    if (!nextDelayReason && !nextImprovement && Number(s?.unfinished || 0) === 0) {
+      msgEl.textContent = "反省の自由記述を入力してください。";
+      return;
+    }
+
+    report.delayReason = nextDelayReason;
+    report.improvement = nextImprovement;
+    report.medicineReminder.dateKey = targetDateKey;
+    report.completed = true;
+    report.completionType = resolvePreviousDayReportCompletionType(report, s);
+    report.completedAtMs = Date.now();
+    pending.report = normalizePreviousDayReport(report, targetDateKey);
+    state.previousDayPending = {
+      ...pending,
+      report: pending.report,
+      completedAtMs: Date.now()
+    };
+
+    const prevDateKey = normalizeTaskDateKey(targetDateKey) || "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(prevDateKey)) {
+      state.previousDayArchive = {
+        dateKey: prevDateKey,
+        planTimes: { ...createDefaultPlanTimes() },
+        tasks: [],
+        belongingsItems: [],
+        totalPlanned: Number(s?.planned) || 0,
+        totalActual: Number(s?.actual) || 0,
+        report: pending.report
+      };
+    }
+    state.previousDayPending = null;
+    state.homeDisplayDateKey = getTodayKeyJst();
+    state.dayClosed = false;
+    state.homeViewMode = "current";
+    state.homeTaskListExpanded = false;
+    state.phase = "home";
+    saveState();
+    render();
   });
 }
 
@@ -3068,6 +3280,9 @@ function renderHome() {
     && state.departureCheck.done
     && getReturnCheckReminderStatus() !== "none";
   const showClubAfterCheckHomeButton = !isPreviousView && shouldShowClubAfterCheckHomeNotice();
+  const previousDayReportWarning = shouldShowPreviousDayReportWarning();
+  const carryoverInfo = !isPreviousView ? getCarryoverReviewInfo() : null;
+  const showCarryoverReviewWarning = Boolean(carryoverInfo && carryoverInfo.unfinished > 0);
   const pendingHomework = isPreviousView ? [] : getSortedPendingHomeworkTasks();
   const homeworkPending = pendingHomework.length;
   const homeworkLabel = homeworkPending > 0 ? `宿題・課題（${homeworkPending}件）` : "宿題・課題";
@@ -3126,6 +3341,8 @@ function renderHome() {
       </div>
     ` : ""}
     ${showDepartureCheckHomeButton ? `<div class="notice warn"><p>🟡 出発前チェック${departureReminder ? `（あと${departureReminder.minutesLeft}分）` : ""}</p><div class="btn-row compact-stack"><button id="openDepartureCheckNowBtn" class="btn-sub" type="button">今チェックする</button></div></div>` : ""}
+    ${previousDayReportWarning ? `<div class="notice warn"><p>⚠ 前日${escapeHtml(normalizeTaskDateKey(state.previousDayPending?.dateKey) || "- ")}の夜の最終確認が未完了です。</p><div class="btn-row compact-stack"><button id="openPreviousDayReportBtn" class="btn-sub" type="button">前日分を再開する</button></div></div>` : ""}
+    ${showCarryoverReviewWarning ? `<div class="notice warn"><p>⚠ 前日${escapeHtml(carryoverInfo.prevDateKey)}の未完了が${carryoverInfo.unfinished}件あります。</p><div class="btn-row compact-stack"><button id="openCarryoverReviewBtn" class="btn-sub" type="button">振り返って再開する</button></div></div>` : ""}
     ${showReturnCheckHomeButton ? `<div class="notice warn return-check-notice"><p>帰宅後チェックが未完了です。</p><div class="btn-row compact-stack"><button id="openReturnCheckNowBtn" class="btn-sub" type="button">帰宅後チェックをする</button></div></div>` : ""}
     ${showClubAfterCheckHomeButton ? `<div class="notice warn return-check-notice"><p>⚾ 部活後チェック（未完了）</p><div class="btn-row compact-stack"><button id="openClubAfterCheckBtn" class="btn-sub" type="button">部活後チェックをする</button></div></div>` : ""}
     ${getPendingReturnHomeworkAlerts().map((alert) => `
@@ -3256,6 +3473,12 @@ function renderHome() {
     });
     document.getElementById("continueDepartureCheckBtn")?.addEventListener("click", () => changePhase("departureCheck", false));
     document.getElementById("openDepartureCheckNowBtn")?.addEventListener("click", () => changePhase("departureCheck", false));
+    document.getElementById("openPreviousDayReportBtn")?.addEventListener("click", () => {
+      state.phase = "previousDayEnd";
+      saveState();
+      render();
+    });
+    document.getElementById("openCarryoverReviewBtn")?.addEventListener("click", openCarryoverReviewFlow);
     document.getElementById("openReturnCheckNowBtn")?.addEventListener("click", () => changePhase("returnCheck", false));
     document.querySelectorAll("[data-return-homework-alert-date]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -9464,20 +9687,29 @@ function startTodayFinishFlow() {
 
 function renderReview() {
   moveReviewCursorToPending();
+  const carryoverInfo = state.review.resumeFromCarryover ? getCarryoverReviewInfo() : null;
   const task = getCurrentReviewTask();
   if (!task) {
     renderScreen(`
-      <h2>今日は終了</h2>
-      <p class="helper">未完了タスクの確認が終わりました。</p>
-      <div class="btn-row compact-stack"><button id="toResultBtn" class="btn-main" type="button">結果を見る</button></div>
+      <h2>${carryoverInfo ? "昨日の未完了を振り返る" : "今日は終了"}</h2>
+      <p class="helper">${carryoverInfo ? `前日${escapeHtml(carryoverInfo.prevDateKey)}の未完了の見直しが終わりました。今日の予定を進めてください。` : "未完了タスクの確認が終わりました。"}</p>
+      <div class="btn-row compact-stack"><button id="toResultBtn" class="btn-main" type="button">${carryoverInfo ? "今日の予定へ戻る" : "結果を見る"}</button></div>
     `);
-    document.getElementById("toResultBtn").addEventListener("click", () => changePhase("result"));
+    document.getElementById("toResultBtn").addEventListener("click", () => {
+      if (carryoverInfo) {
+        state.review.resumeFromCarryover = false;
+        state.review.carryoverSourceDateKey = "";
+        saveState();
+      }
+      changePhase("home", false);
+    });
     return;
   }
 
   renderScreen(`
-    <h2>今日は終了</h2>
-    <p class="helper">未完了タスクを1件ずつ確認します。</p>
+    <h2>${carryoverInfo ? "昨日の未完了を振り返る" : "今日は終了"}</h2>
+    <p class="helper">${carryoverInfo ? `前日${escapeHtml(carryoverInfo.prevDateKey)}の未完了${carryoverInfo.unfinished}件を、今日の行動に落とし込みます。` : "未完了タスクを1件ずつ確認します。"}</p>
+    ${carryoverInfo ? `<div class="notice warn"><p>⚠ 前日の行動を振り返って、今日の対応を決めてください。</p></div>` : ""}
     <div class="task-card">
       <h3>${escapeHtml(task.name)}</h3>
       <p>予定時間: ${task.plannedMinutes}分</p>
@@ -9537,6 +9769,10 @@ function showMemoPanel(action, restore = false) {
     task.status = action;
     task.closeAction = action;
     task.memo = memoEl.value.trim();
+    if (state.review.resumeFromCarryover) {
+      state.review.resumeFromCarryover = false;
+      state.review.carryoverSourceDateKey = "";
+    }
     state.review.index += 1;
     state.review.pendingAction = null;
     state.review.draftMemo = "";
