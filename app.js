@@ -795,6 +795,7 @@ function createInitialState(dateKey, tasks = [], historyEventsByDate = null) {
   return {
     revision: 0,
     dateKey,
+    resultTargetDateKey: "",
     phase: "planning",
     navHistory: [],
     homeTaskListExpanded: false,
@@ -1508,6 +1509,7 @@ function loadStateForUser(uid = currentUser?.uid || "") {
     };
 
     safe.revision = normalizeStateRevision(safe.revision);
+    safe.resultTargetDateKey = normalizeTaskDateKey(safe.resultTargetDateKey) || "";
     safe.phase = [
       "home", "completionHistory", "planning", "planConfirm", "planReport", "executionList", "execution", "review", "result",
       "departureCheck", "returnCheck", "returnReport", "clubAfterCheck", "clubAfterCheckConfirm", "dayEnd", "previousDayEnd", "settings", "recurringList", "recurringEdit", "homeworkList", "homeworkWorkType", "homeworkEdit", "submissionTemplateList", "submissionTemplateEdit"
@@ -1945,6 +1947,19 @@ function normalizeClubAfterCheckState(raw, fallbackDateKey = getTodayKeyJst()) {
 
 function getCurrentHistoryDateKey() {
   return normalizeTaskDateKey(state.dateKey) || getTodayKeyJst();
+}
+
+function getResultTargetDateKey() {
+  return normalizeTaskDateKey(state.resultTargetDateKey)
+    || normalizeTaskDateKey(getCurrentHomeDateKey())
+    || normalizeTaskDateKey(getCompletionHistoryTargetDateKey())
+    || normalizeTaskDateKey(state.dateKey)
+    || getTodayKeyJst();
+}
+
+function setResultTargetDateKey(dateKey) {
+  state.resultTargetDateKey = normalizeTaskDateKey(dateKey) || "";
+  return state.resultTargetDateKey;
 }
 
 function appendHistoryEvent(eventInput) {
@@ -2433,6 +2448,8 @@ function render() {
       return renderExecution();
     case "review":
       return renderReview();
+    case "result":
+      return renderResult();
     case "returnCheck":
       return renderReturnCheck();
     case "returnReport":
@@ -4304,6 +4321,7 @@ function renderCompletionHistory() {
   document.getElementById("copyCompletionHistoryBtn")?.addEventListener("click", handleCopyCompletionHistory);
 
   document.getElementById("finishTodayBtn")?.addEventListener("click", () => {
+    setResultTargetDateKey(getCompletionHistoryTargetDateKey());
     if (completionHistoryCopied) {
       showParentReportDialog();
       return;
@@ -9669,6 +9687,9 @@ function updateActiveExtendStatusLabel(elapsed) {
 
 function startTodayFinishFlow() {
   cancelSecondAlertFollowup();
+  if (!state.resultTargetDateKey) {
+    setResultTargetDateKey(getCurrentHomeDateKey());
+  }
   const runningTask = getRunningTask();
   if (runningTask) {
     pauseCurrentRunningTask({ navigateHome: false, recordHistory: true });
@@ -9701,7 +9722,8 @@ function renderReview() {
         state.review.carryoverSourceDateKey = "";
         saveState();
       }
-      changePhase("home", false);
+      setResultTargetDateKey(getCurrentHomeDateKey());
+      changePhase("result", false);
     });
     return;
   }
@@ -10320,14 +10342,15 @@ function completeClubAfterCheck() {
 }
 
 function renderResult() {
-  const targetTasks = getTasksForDate(state.dateKey);
+  const targetDateKey = getResultTargetDateKey();
+  const targetTasks = getTasksForDate(targetDateKey);
   const done = targetTasks.filter((t) => t.status === "done");
   const deferred = targetTasks.filter((t) => t.status === "deferred");
   const discarded = targetTasks.filter((t) => t.status === "discarded");
   const unfinished = targetTasks.length - done.length;
   const totalPlanned = sumPlanned(targetTasks);
   const totalActual = sumActualMinutes(targetTasks);
-  const report = buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual);
+  const report = buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual, targetDateKey);
   const reportDisplayTasks = targetTasks.map((task) => ({
     ...task,
     name: getReportedTaskName(task)
@@ -10368,18 +10391,22 @@ function renderResult() {
     list.appendChild(li);
   });
 
-  document.getElementById("resultReportText").innerHTML = buildResultReportHtml(reportDisplayTasks, done.length, unfinished, totalActual);
-  document.getElementById("endDayBtn").addEventListener("click", () => changePhase("dayEnd"));
+  document.getElementById("resultReportText").innerHTML = buildResultReportHtml(reportDisplayTasks, done.length, unfinished, totalActual, targetDateKey);
+  document.getElementById("endDayBtn").addEventListener("click", () => {
+    setResultTargetDateKey(targetDateKey);
+    changePhase("dayEnd");
+  });
 }
 
 function renderDayEnd() {
-  const targetTasks = getTasksForDate(state.dateKey);
+  const targetDateKey = getResultTargetDateKey();
+  const targetTasks = getTasksForDate(targetDateKey);
   const done = targetTasks.filter((t) => t.status === "done");
   const deferred = targetTasks.filter((t) => t.status === "deferred");
   const discarded = targetTasks.filter((t) => t.status === "discarded");
   const unfinished = targetTasks.filter((t) => t.status !== "done").length;
   const totalActual = sumActualMinutes(targetTasks);
-  const report = buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual);
+  const report = buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual, targetDateKey);
 
   renderScreen(`
     <h2>1日の終了</h2>
@@ -10391,7 +10418,7 @@ function renderDayEnd() {
     <p id="dayEndMsg" class="helper"></p>
   `);
 
-  document.getElementById("dayEndReport").innerHTML = buildResultReportHtml(targetTasks, done.length, unfinished, totalActual);
+  document.getElementById("dayEndReport").innerHTML = buildResultReportHtml(targetTasks, done.length, unfinished, totalActual, targetDateKey);
   document.getElementById("copyDayEndBtn").addEventListener("click", async () => {
     if (!confirmLargeActualGapBeforeSend()) return;
     const ok = await copyToClipboard(report);
@@ -10413,8 +10440,8 @@ function renderDayEnd() {
   });
 }
 
-function buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual) {
-  const dateKey = normalizeTaskDateKey(state.dateKey);
+function buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual, dateKeyOverride = getResultTargetDateKey()) {
+  const dateKey = normalizeTaskDateKey(dateKeyOverride) || normalizeTaskDateKey(state.dateKey) || getTodayKeyJst();
   const dateMatch = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   const title = dateMatch
     ? `${Number(dateMatch[2])}月${Number(dateMatch[3])}日結果`
@@ -10462,8 +10489,8 @@ function buildResultReportText(targetTasks, done, deferred, discarded, unfinishe
   return lines.join("\n");
 }
 
-function buildResultReportHtml(targetTasks, doneCount, unfinishedCount, totalActual) {
-  const dateKey = normalizeTaskDateKey(state.dateKey);
+function buildResultReportHtml(targetTasks, doneCount, unfinishedCount, totalActual, dateKeyOverride = getResultTargetDateKey()) {
+  const dateKey = normalizeTaskDateKey(dateKeyOverride) || normalizeTaskDateKey(state.dateKey) || getTodayKeyJst();
   const dateMatch = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   const title = dateMatch
     ? `${Number(dateMatch[2])}月${Number(dateMatch[3])}日結果`
@@ -10519,7 +10546,7 @@ function hasLargeActualGap(task) {
 }
 
 function getTasksWithLargeActualGap() {
-  return getTasksForDate(state.dateKey).filter((task) => hasLargeActualGap(task));
+  return getTasksForDate(getResultTargetDateKey()).filter((task) => hasLargeActualGap(task));
 }
 
 function confirmLargeActualGapBeforeSend() {
