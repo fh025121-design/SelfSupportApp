@@ -1055,6 +1055,108 @@ function normalizeSpecialTaskChecksByDate(raw) {
   return out;
 }
 
+function normalizeCheckTimingByDate(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  Object.entries(raw).forEach(([dateKey, value]) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !value || typeof value !== "object") return;
+    const normalizedEntries = {};
+    Object.entries(value).forEach(([kind, timing]) => {
+      if (typeof kind !== "string" || !kind.trim() || !timing || typeof timing !== "object") return;
+      const startedAtMs = Number(timing.startedAtMs || timing.firstActionAtMs || 0);
+      const firstActionAtMs = Number(timing.firstActionAtMs || timing.startedAtMs || 0);
+      const lastActionAtMs = Number(timing.lastActionAtMs || timing.completedAtMs || 0);
+      const completedAtMs = Number(timing.completedAtMs || 0);
+      const durationMs = Number.isFinite(Number(timing.durationMs)) && Number(timing.durationMs) >= 0
+        ? Number(timing.durationMs)
+        : (firstActionAtMs > 0 && lastActionAtMs > 0 ? Math.max(0, lastActionAtMs - firstActionAtMs) : 0);
+      normalizedEntries[kind] = {
+        startedAtMs: Number.isFinite(startedAtMs) && startedAtMs > 0 ? startedAtMs : 0,
+        firstActionAtMs: Number.isFinite(firstActionAtMs) && firstActionAtMs > 0 ? firstActionAtMs : 0,
+        lastActionAtMs: Number.isFinite(lastActionAtMs) && lastActionAtMs > 0 ? lastActionAtMs : 0,
+        completedAtMs: Number.isFinite(completedAtMs) && completedAtMs > 0 ? completedAtMs : 0,
+        durationMs: Number.isFinite(durationMs) ? Math.max(0, Math.floor(durationMs)) : 0
+      };
+    });
+    if (Object.keys(normalizedEntries).length > 0) out[dateKey] = normalizedEntries;
+  });
+  return out;
+}
+
+function getCheckTimingForDate(dateKey, kind) {
+  const normalizedDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  if (!state.checkTimingByDate || typeof state.checkTimingByDate !== "object") {
+    state.checkTimingByDate = {};
+  }
+  if (!state.checkTimingByDate[normalizedDateKey] || typeof state.checkTimingByDate[normalizedDateKey] !== "object") {
+    state.checkTimingByDate[normalizedDateKey] = {};
+  }
+  const entry = state.checkTimingByDate[normalizedDateKey][kind] || {};
+  state.checkTimingByDate[normalizedDateKey][kind] = entry;
+  return entry;
+}
+
+function beginCheckTiming(dateKey, kind, nowMs = Date.now()) {
+  const entry = getCheckTimingForDate(dateKey, kind);
+  if (!Number.isFinite(Number(entry.startedAtMs)) || Number(entry.startedAtMs) <= 0) {
+    entry.startedAtMs = nowMs;
+  }
+  if (!Number.isFinite(Number(entry.firstActionAtMs)) || Number(entry.firstActionAtMs) <= 0) {
+    entry.firstActionAtMs = nowMs;
+  }
+  if (!Number.isFinite(Number(entry.lastActionAtMs)) || Number(entry.lastActionAtMs) <= 0) {
+    entry.lastActionAtMs = nowMs;
+  }
+  entry.durationMs = Math.max(0, Number(entry.durationMs || 0));
+  return entry;
+}
+
+function touchCheckTiming(dateKey, kind, nowMs = Date.now()) {
+  const entry = beginCheckTiming(dateKey, kind, nowMs);
+  entry.lastActionAtMs = nowMs;
+  if (Number(entry.firstActionAtMs || 0) <= 0 || Number(entry.firstActionAtMs) > nowMs) {
+    entry.firstActionAtMs = nowMs;
+  }
+  entry.durationMs = Math.max(0, Number(entry.lastActionAtMs || 0) - Number(entry.firstActionAtMs || 0));
+  return entry;
+}
+
+function finalizeCheckTiming(dateKey, kind, nowMs = Date.now()) {
+  const entry = touchCheckTiming(dateKey, kind, nowMs);
+  entry.completedAtMs = nowMs;
+  if (Number(entry.firstActionAtMs || 0) > 0 && Number(entry.lastActionAtMs || 0) > 0) {
+    entry.durationMs = Math.max(0, Number(entry.lastActionAtMs || 0) - Number(entry.firstActionAtMs || 0));
+  }
+  return entry;
+}
+
+function formatCheckDurationLabel(durationMs) {
+  const totalMilliseconds = Number(durationMs) || 0;
+  if (!Number.isFinite(totalMilliseconds) || totalMilliseconds <= 0) return "";
+  const totalSeconds = Math.max(0, Math.round(totalMilliseconds / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}時間${minutes}分${seconds}秒`;
+  }
+  if (minutes > 0) {
+    return `${minutes}分${seconds}秒`;
+  }
+  return `${seconds}秒`;
+}
+
+function getCheckDurationForDate(dateKey, kind) {
+  const targetDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const entry = getCheckTimingForDate(targetDateKey, kind);
+  const durationMs = Number(entry?.durationMs || 0);
+  if (Number.isFinite(durationMs) && durationMs > 0) return durationMs;
+  const first = Number(entry?.firstActionAtMs || 0);
+  const last = Number(entry?.lastActionAtMs || entry?.completedAtMs || 0);
+  if (first > 0 && last > 0) return Math.max(0, last - first);
+  return 0;
+}
+
 function collectAppliedRecurringDatesFromTasks(tasks) {
   if (!Array.isArray(tasks)) return {};
   const out = {};
@@ -1557,6 +1659,7 @@ function loadStateForUser(uid = currentUser?.uid || "") {
     safe.running = normalizedRunningState.running;
     safe.review = { ...createReviewState(), ...(safe.review || {}) };
     safe.departureCheck = normalizeDepartureCheckState(safe.departureCheck);
+    safe.checkTimingByDate = normalizeCheckTimingByDate(safe.checkTimingByDate);
     safe.departureNotification = normalizeDepartureNotificationSettings(safe.departureNotification);
     safe.notificationSoundSettings = normalizeNotificationSoundSettings(safe.notificationSoundSettings);
     safe.medicineReminder = normalizeMedicineReminderState(safe.medicineReminder, todayKey);
@@ -2723,6 +2826,7 @@ function normalizeLoadedState(rawState) {
   safe.review = { ...createReviewState(), ...(safe.review || {}) };
   safe.departureCheck = normalizeDepartureCheckState(safe.departureCheck);
   safe.returnCheck = normalizeReturnCheckState(safe.returnCheck);
+  safe.checkTimingByDate = normalizeCheckTimingByDate(safe.checkTimingByDate);
   safe.clubAfterCheck = normalizeClubAfterCheckState(safe.clubAfterCheck, todayKey);
   safe.confirmedPlan = normalizeConfirmedPlan(safe.confirmedPlan);
   safe.previousDayPending = safe.previousDayPending || null;
@@ -4025,6 +4129,87 @@ function buildDayEndAdditionalReportSections(dateKey = state.dateKey) {
   };
 }
 
+function getTomorrowPrepReportStatus(dateKey = state.dateKey) {
+  const targetDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const checkMap = getTomorrowPrepCheckMap(targetDateKey);
+  const scheduleItems = getTomorrowPrepScheduleForDate(targetDateKey);
+  const isOffDay = getWeekdayKeyByDateKey(targetDateKey) === "sun" || isJapaneseHolidayDateKey(targetDateKey);
+  const itemLabels = TOMORROW_PREP_CHECK_ITEM_LABELS;
+
+  const medicineStatus = Boolean(checkMap.medicine) ? "確認済み" : (Object.prototype.hasOwnProperty.call(checkMap, "medicine") ? "未確認" : "未入力");
+
+  let schoolPrepSummary = "対象外";
+  let schoolPrepDetail = [];
+  const schoolPrepDurationMs = getCheckDurationForDate(targetDateKey, "tomorrowPrepSchoolPrep");
+  if (scheduleItems.length > 0 && !isOffDay && !Boolean(checkMap.specialSchedule)) {
+    const totalTargetCount = scheduleItems.length * itemLabels.length;
+    let checkedCount = 0;
+    const unchecked = [];
+    scheduleItems.forEach((subject) => {
+      itemLabels.forEach((label) => {
+        const itemKey = `subject:${subject}:${label}`;
+        if (Boolean(checkMap[itemKey])) {
+          checkedCount += 1;
+        } else {
+          unchecked.push(`${subject}：${label}`);
+        }
+      });
+    });
+
+    const schoolPrepStatus = checkedCount === totalTargetCount ? "確認済み" : "未完了";
+    schoolPrepSummary = `${checkedCount}/${totalTargetCount} ${schoolPrepStatus}`;
+    if (unchecked.length > 0) {
+      schoolPrepDetail = unchecked.map((entry) => `未確認：${entry}`);
+    }
+  } else if (isOffDay) {
+    schoolPrepSummary = "対象外";
+  } else if (Boolean(checkMap.specialSchedule)) {
+    schoolPrepSummary = "対象外（特殊な時間割または休み）";
+  }
+
+  const calendarStatus = Boolean(checkMap.calendarCheck) ? "確認済み" : (Object.prototype.hasOwnProperty.call(checkMap, "calendarCheck") ? "未確認" : "未入力");
+  const clubOptionValue = String(checkMap.clubActivity || "");
+  const clubStatus = clubOptionValue === "club-ready" ? "あり" : clubOptionValue === "club-none" ? "なし" : (Object.prototype.hasOwnProperty.call(checkMap, "clubActivity") ? "未確認" : "未入力");
+
+  const completedAtMs = Number(
+    Array.isArray(state.historyEventsByDate?.[targetDateKey])
+      ? (state.historyEventsByDate[targetDateKey].find((event) => String(event?.taskNameSnapshot || "") === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)?.occurredAtMs || 0)
+      : 0
+  ) || Number((getTasksForDate(targetDateKey).find((task) => isTomorrowPrepFinalCheckTask(task) && task.status === "done") || {}).completedAtMs || 0);
+  const completedAtLabel = Array.isArray(state.historyEventsByDate?.[targetDateKey])
+    ? (state.historyEventsByDate[targetDateKey].find((event) => String(event?.taskNameSnapshot || "") === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)?.timeLabel || "")
+    : "";
+  const totalDurationMs = getCheckDurationForDate(targetDateKey, "tomorrowPrep");
+  const durationText = formatCheckDurationLabel(totalDurationMs);
+
+  const previousReport = (() => {
+    const previousDayKey = normalizeTaskDateKey(state.previousDayPending?.dateKey || state.previousDayArchive?.dateKey || "");
+    if (!previousDayKey || previousDayKey !== targetDateKey) return null;
+    const report = state.previousDayPending?.report || state.previousDayArchive?.report;
+    return report ? normalizePreviousDayReport(report, targetDateKey) : null;
+  })();
+
+  const overdueLine = previousReport && previousReport.completed && previousReport.completionType === "overdue"
+    ? [
+        "期限超過完了：はい",
+        `遅延理由：${previousReport.delayReason || "未入力"}`,
+        `改善策：${previousReport.improvement || "未入力"}`
+      ]
+    : [];
+
+  const schoolPrepDurationText = formatCheckDurationLabel(schoolPrepDurationMs);
+  const lines = [
+    `■ 夜の最終確認${completedAtMs > 0 && completedAtLabel ? `（${completedAtLabel}完了${durationText ? `・${durationText}` : ""}）` : (durationText ? `（${durationText}）` : "")}`,
+    `舌下・ココア・カプセル：${medicineStatus}`,
+    `明日の学校準備：${schoolPrepSummary}${schoolPrepDetail.length > 0 ? `（${schoolPrepDetail.join("、")}）` : ""}${schoolPrepDurationText ? `（${schoolPrepDurationText}）` : ""}`,
+    `黒ノート・カレンダー：${calendarStatus}`,
+    `明日の部活動：${clubStatus}`,
+    ...overdueLine
+  ];
+
+  return lines;
+}
+
 function buildDayEndCompactExtraReportLines(dateKey = state.dateKey) {
   const extra = buildDayEndAdditionalReportSections(dateKey);
   const lines = [];
@@ -4062,8 +4247,16 @@ function buildDayEndCompactExtraReportLines(dateKey = state.dateKey) {
   });
 
   const quickCheckParts = [];
-  if (departure.length > 0) quickCheckParts.push(`出発前チェック：${departure[0]}`);
-  if (returnCheck.length > 0) quickCheckParts.push(`帰宅時チェック：${returnCheck[0]}`);
+  if (departure.length > 0) {
+    const departureLabel = String(state.departureCheck?.completedAtTimeLabel || departure[0] || "");
+    const departureDuration = formatCheckDurationLabel(getCheckDurationForDate(dateKey, "departureCheck"));
+    quickCheckParts.push(`出発前チェック：${departureLabel}${departureDuration ? `（${departureDuration}）` : ""}`);
+  }
+  if (returnCheck.length > 0) {
+    const returnLabel = String(state.returnCheck?.completedAtTimeLabel || returnCheck[0] || "");
+    const returnDuration = formatCheckDurationLabel(getCheckDurationForDate(dateKey, "returnCheck"));
+    quickCheckParts.push(`帰宅時チェック：${returnLabel}${returnDuration ? `（${returnDuration}）` : ""}`);
+  }
   if (quickCheckParts.length > 0) {
     lines.push(quickCheckParts.join(" ／ "));
   }
@@ -4086,6 +4279,11 @@ function buildDayEndCompactExtraReportLines(dateKey = state.dateKey) {
         });
       });
     });
+  }
+
+  const tomorrowPrepLines = getTomorrowPrepReportStatus(dateKey);
+  if (tomorrowPrepLines.length > 0) {
+    lines.push(...tomorrowPrepLines);
   }
 
   return lines;
@@ -8530,6 +8728,10 @@ function finalizeTomorrowPrepFinalCheckCompletion() {
   if (!task || !isTomorrowPrepFinalCheckTask(task)) return;
 
   const wasDone = task.status === "done";
+  const checkDateKey = getTomorrowPrepTargetDateKey();
+  const completedAt = Date.now();
+  touchCheckTiming(checkDateKey, "tomorrowPrep", completedAt);
+  touchCheckTiming(checkDateKey, "tomorrowPrepSchoolPrep", completedAt);
   if (!wasDone) {
     task.actualSeconds = Math.max(0, Number(getRunningElapsedSeconds()) || 0);
     task.status = "done";
@@ -8541,6 +8743,8 @@ function finalizeTomorrowPrepFinalCheckCompletion() {
     });
   }
 
+  finalizeCheckTiming(checkDateKey, "tomorrowPrep", completedAt);
+  finalizeCheckTiming(checkDateKey, "tomorrowPrepSchoolPrep", completedAt);
   state.running = createRunningState();
   saveState();
   renderExecution();
@@ -8667,11 +8871,13 @@ function setTomorrowPrepCheck(dateKey, key, value) {
     } else {
       state.specialTaskChecksByDate[normalizedDateKey][safeKey] = nextValue;
     }
+    touchCheckTiming(normalizedDateKey, "tomorrowPrep", Date.now());
     saveState();
     return;
   }
 
   state.specialTaskChecksByDate[normalizedDateKey][safeKey] = Boolean(value);
+  touchCheckTiming(normalizedDateKey, "tomorrowPrepSchoolPrep", Date.now());
   saveState();
 }
 
@@ -8732,6 +8938,9 @@ function renderTomorrowPrepFinalCheckScreen() {
       </div>
     `;
 
+  beginCheckTiming(targetDateKey, "tomorrowPrep", Date.now());
+  beginCheckTiming(targetDateKey, "tomorrowPrepSchoolPrep", Date.now());
+
   renderScreen(`
     <h2>夜の最終確認（声出しチェック）</h2>
     <div class="task-form-box">
@@ -8770,11 +8979,16 @@ function renderTomorrowPrepFinalCheckScreen() {
       if (key === "clubActivity") {
         const nextValue = String(event.target.value || "").trim();
         setTomorrowPrepCheck(targetDateKey, key, nextValue);
+        touchCheckTiming(targetDateKey, "tomorrowPrep", Date.now());
         return;
       }
 
       const checked = Boolean(event.target.checked);
       setTomorrowPrepCheck(targetDateKey, key, checked);
+      if (key === "medicine" || key === "calendarCheck" || key.startsWith("subject:")) {
+        touchCheckTiming(targetDateKey, "tomorrowPrepSchoolPrep", Date.now());
+      }
+      touchCheckTiming(targetDateKey, "tomorrowPrep", Date.now());
 
       if (key === "specialSchedule") {
         const shouldDisable = checked || isOffDay;
@@ -8791,6 +9005,8 @@ function renderTomorrowPrepFinalCheckScreen() {
   document.getElementById("tomorrowPrepCompleteBtn")?.addEventListener("click", () => {
     const task = getRunningTask();
     if (!task || !isTomorrowPrepFinalCheckTask(task)) return;
+    touchCheckTiming(targetDateKey, "tomorrowPrep", Date.now());
+    touchCheckTiming(targetDateKey, "tomorrowPrepSchoolPrep", Date.now());
     if (task.status === "done") {
       finalizeTomorrowPrepFinalCheckCompletion();
       return;
@@ -10108,11 +10324,14 @@ function renderReturnCheck() {
     const ok = await copyToClipboard(refreshCopyText());
     if (copyMsgEl) copyMsgEl.textContent = ok ? "コピーしました" : "コピーに失敗しました";
   });
+  beginCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
+
   document.querySelectorAll("input[name='homeworkStatusAnswer']").forEach((input) => {
     input.addEventListener("change", (e) => {
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
       state.returnCheck.answers.homeworkStatus = target.value;
+      touchCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
       saveState();
       refreshCopyText();
     });
@@ -10122,6 +10341,7 @@ function renderReturnCheck() {
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
       state.returnCheck.answers.printStatus = target.value;
+      touchCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
       saveState();
       refreshCopyText();
     });
@@ -10129,12 +10349,14 @@ function renderReturnCheck() {
   document.getElementById("troubleAnswer").addEventListener("input", (e) => {
     if (shouldSkipInputWhileComposing(e)) return;
     state.returnCheck.answers.trouble = e.target.value;
+    touchCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
     saveState();
     refreshCopyText();
   });
   document.getElementById("replyAnswer").addEventListener("input", (e) => {
     if (shouldSkipInputWhileComposing(e)) return;
     state.returnCheck.answers.reply = e.target.value;
+    touchCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
     saveState();
     refreshCopyText();
   });
@@ -10143,11 +10365,20 @@ function renderReturnCheck() {
       const target = e.target;
       if (!(target instanceof HTMLInputElement)) return;
       state.returnCheck.answers.clubActivityDay = target.value;
+      touchCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
       saveState();
       refreshCopyText();
     });
   });
   document.getElementById("finishReturnCheckBtn").addEventListener("click", finishReturnCheck);
+}
+
+function finalizeReturnCheckTimingIfNeeded(dateKey = getTodayKeyJst()) {
+  const result = finalizeCheckTiming(dateKey, "returnCheck", Date.now());
+  if (state.returnCheck && Number(state.returnCheck.completedAtMs || 0) > 0) {
+    result.completedAtMs = Number(state.returnCheck.completedAtMs || 0);
+  }
+  return result;
 }
 
 function buildReturnCheckCopyText() {
@@ -10198,6 +10429,7 @@ function finishReturnCheck() {
     return;
   }
 
+  touchCheckTiming(getTodayKeyJst(), "returnCheck", Date.now());
   const alertDateKey = getTodayKeyJst();
   if (["written", "todo"].includes(a.homeworkStatus)) {
     upsertReturnCheckHomeworkAlert(alertDateKey);
@@ -10733,12 +10965,17 @@ function renderDepartureCheck() {
     </div>
   `);
 
+  if (!Number(state.departureCheck?.startedAtMs || 0)) {
+    beginCheckTiming(departureDisplayDateKey, "departureCheck", Date.now());
+  }
+
   document.querySelectorAll("input[data-departure-check-item]").forEach((input) => {
     input.addEventListener("change", (event) => {
       const itemText = String(event.target.getAttribute("data-departure-check-item") || "");
       const value = String(event.target.getAttribute("data-departure-check-value") || "");
       if (!itemText) return;
       setDepartureCheckSelection(itemText, value);
+      touchCheckTiming(departureDisplayDateKey, "departureCheck", Date.now());
       const btn = document.getElementById("departNowBtn");
       if (btn) btn.disabled = !canCompleteDepartureCheck();
     });
@@ -10747,6 +10984,7 @@ function renderDepartureCheck() {
   const phoneCheckBox = document.getElementById("departurePhoneCheckBox");
   phoneCheckBox?.addEventListener("change", (event) => {
     state.departureCheck.phoneChecked = Boolean(event.target.checked);
+    touchCheckTiming(departureDisplayDateKey, "departureCheck", Date.now());
     const btn = document.getElementById("departNowBtn");
     if (btn) btn.disabled = !canCompleteDepartureCheck();
     saveState();
@@ -10757,6 +10995,7 @@ function renderDepartureCheck() {
       setUiNotice("error", "全ての確認を完了してから出発してください。", { autoHideMs: 2200 });
       return;
     }
+    touchCheckTiming(departureDisplayDateKey, "departureCheck", Date.now());
     state.departureCheck.remainingIndices = [];
     state.departureCheck.completedIndices = DEPARTURE_CHECK_ITEMS.map((_, index) => index);
     state.departureCheck.done = true;
@@ -10765,6 +11004,7 @@ function renderDepartureCheck() {
     const departureCompletedEvent = appendHistoryEvent({ category: "check", type: HISTORY_EVENT_TYPE_CHECK_DEPARTURE_COMPLETED });
     state.departureCheck.completedAtMs = Number(departureCompletedEvent?.occurredAtMs || 0);
     state.departureCheck.completedAtTimeLabel = String(departureCompletedEvent?.timeLabel || "");
+    finalizeCheckTiming(departureDisplayDateKey, "departureCheck", Number(departureCompletedEvent?.occurredAtMs || Date.now()));
     saveState();
     renderHome();
   });
