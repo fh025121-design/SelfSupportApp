@@ -1048,6 +1048,10 @@ function normalizeSpecialTaskChecksByDate(raw) {
     const normalized = {};
     Object.entries(value).forEach(([key, checked]) => {
       if (typeof key !== "string" || !key.trim()) return;
+      if (key === "clubActivity") {
+        if (checked === "club-ready" || checked === "club-none") normalized[key] = checked;
+        return;
+      }
       normalized[key] = Boolean(checked);
     });
     if (Object.keys(normalized).length > 0) out[dateKey] = normalized;
@@ -4130,63 +4134,93 @@ function buildDayEndAdditionalReportSections(dateKey = state.dateKey) {
 }
 
 function getTomorrowPrepReportStatus(dateKey = state.dateKey) {
-  const targetDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const reportDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const targetDateKey = getTomorrowPrepTargetDateKey(reportDateKey);
   const checkMap = getTomorrowPrepCheckMap(targetDateKey);
   const scheduleItems = getTomorrowPrepScheduleForDate(targetDateKey);
   const isOffDay = getWeekdayKeyByDateKey(targetDateKey) === "sun" || isJapaneseHolidayDateKey(targetDateKey);
   const itemLabels = TOMORROW_PREP_CHECK_ITEM_LABELS;
 
-  const medicineStatus = Boolean(checkMap.medicine) ? "確認済み" : (Object.prototype.hasOwnProperty.call(checkMap, "medicine") ? "未確認" : "未入力");
+  const medicineStatus = Boolean(checkMap.medicine) ? "○" : (Object.prototype.hasOwnProperty.call(checkMap, "medicine") ? "×" : "未入力");
 
   let schoolPrepSummary = "対象外";
   let schoolPrepDetail = [];
   const schoolPrepDurationMs = getCheckDurationForDate(targetDateKey, "tomorrowPrepSchoolPrep");
-  if (scheduleItems.length > 0 && !isOffDay && !Boolean(checkMap.specialSchedule)) {
+  const savedSubjectChecks = Object.entries(checkMap).flatMap(([key, value]) => {
+    const match = key.match(/^subject:(.+):([^:]+)$/);
+    if (!match || !itemLabels.includes(match[2])) return [];
+    return [{ subject: match[1], label: match[2], checked: Boolean(value) }];
+  });
+  const specialSchedule = Boolean(checkMap.specialSchedule);
+  if (isOffDay) {
+    schoolPrepSummary = "対象外（休日）";
+  } else if (specialSchedule) {
+    if (savedSubjectChecks.length > 0) {
+      const checkedCount = savedSubjectChecks.filter((item) => item.checked).length;
+      schoolPrepSummary = `${checkedCount}/${savedSubjectChecks.length}${checkedCount === savedSubjectChecks.length ? " ○" : ""}`;
+      const uncheckedBySubject = new Map();
+      savedSubjectChecks.filter((item) => !item.checked).forEach((item) => {
+        if (!uncheckedBySubject.has(item.subject)) uncheckedBySubject.set(item.subject, []);
+        uncheckedBySubject.get(item.subject).push(item.label);
+      });
+      if (uncheckedBySubject.size > 0) {
+        const detail = Array.from(uncheckedBySubject, ([subject, labels]) => {
+          const itemSummary = labels.length === itemLabels.length ? `全${itemLabels.length}項目` : labels.join("・");
+          return `${subject}（${itemSummary}）`;
+        });
+        schoolPrepDetail = [`未確認：${detail.join("、")}`];
+      }
+    } else {
+      schoolPrepSummary = "対象外（特別日程）";
+    }
+  } else if (scheduleItems.length > 0) {
     const totalTargetCount = scheduleItems.length * itemLabels.length;
     let checkedCount = 0;
-    const unchecked = [];
+    const uncheckedBySubject = new Map();
     scheduleItems.forEach((subject) => {
       itemLabels.forEach((label) => {
         const itemKey = `subject:${subject}:${label}`;
         if (Boolean(checkMap[itemKey])) {
           checkedCount += 1;
         } else {
-          unchecked.push(`${subject}：${label}`);
+          if (!uncheckedBySubject.has(subject)) uncheckedBySubject.set(subject, []);
+          uncheckedBySubject.get(subject).push(label);
         }
       });
     });
 
-    const schoolPrepStatus = checkedCount === totalTargetCount ? "確認済み" : "未完了";
-    schoolPrepSummary = `${checkedCount}/${totalTargetCount} ${schoolPrepStatus}`;
-    if (unchecked.length > 0) {
-      schoolPrepDetail = unchecked.map((entry) => `未確認：${entry}`);
+    schoolPrepSummary = `${checkedCount}/${totalTargetCount}${checkedCount === totalTargetCount ? " ○" : ""}`;
+    if (uncheckedBySubject.size > 0) {
+      const detail = Array.from(uncheckedBySubject, ([subject, labels]) => {
+        const itemSummary = labels.length === itemLabels.length ? `全${itemLabels.length}項目` : labels.join("・");
+        return `${subject}（${itemSummary}）`;
+      });
+      schoolPrepDetail = [`未確認：${detail.join("、")}`];
     }
-  } else if (isOffDay) {
-    schoolPrepSummary = "対象外";
-  } else if (Boolean(checkMap.specialSchedule)) {
-    schoolPrepSummary = "対象外（特殊な時間割または休み）";
+  } else {
+    schoolPrepSummary = "対象外（授業なし）";
   }
 
-  const calendarStatus = Boolean(checkMap.calendarCheck) ? "確認済み" : (Object.prototype.hasOwnProperty.call(checkMap, "calendarCheck") ? "未確認" : "未入力");
+  const calendarStatus = Boolean(checkMap.calendarCheck) ? "○" : (Object.prototype.hasOwnProperty.call(checkMap, "calendarCheck") ? "×" : "未入力");
   const clubOptionValue = String(checkMap.clubActivity || "");
   const clubStatus = clubOptionValue === "club-ready" ? "あり" : clubOptionValue === "club-none" ? "なし" : (Object.prototype.hasOwnProperty.call(checkMap, "clubActivity") ? "未確認" : "未入力");
 
   const completedAtMs = Number(
-    Array.isArray(state.historyEventsByDate?.[targetDateKey])
-      ? (state.historyEventsByDate[targetDateKey].find((event) => String(event?.taskNameSnapshot || "") === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)?.occurredAtMs || 0)
+    Array.isArray(state.historyEventsByDate?.[reportDateKey])
+      ? (state.historyEventsByDate[reportDateKey].find((event) => String(event?.taskNameSnapshot || "") === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)?.occurredAtMs || 0)
       : 0
-  ) || Number((getTasksForDate(targetDateKey).find((task) => isTomorrowPrepFinalCheckTask(task) && task.status === "done") || {}).completedAtMs || 0);
-  const completedAtLabel = Array.isArray(state.historyEventsByDate?.[targetDateKey])
-    ? (state.historyEventsByDate[targetDateKey].find((event) => String(event?.taskNameSnapshot || "") === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)?.timeLabel || "")
+  ) || Number((getTasksForDate(reportDateKey).find((task) => isTomorrowPrepFinalCheckTask(task) && task.status === "done") || {}).completedAtMs || 0);
+  const completedAtLabel = Array.isArray(state.historyEventsByDate?.[reportDateKey])
+    ? (state.historyEventsByDate[reportDateKey].find((event) => String(event?.taskNameSnapshot || "") === TOMORROW_PREP_FINAL_CHECK_TASK_NAME)?.timeLabel || "")
     : "";
-  const totalDurationMs = getCheckDurationForDate(targetDateKey, "tomorrowPrep");
+  const totalDurationMs = getCheckDurationForDate(reportDateKey, "tomorrowPrep");
   const durationText = formatCheckDurationLabel(totalDurationMs);
 
   const previousReport = (() => {
     const previousDayKey = normalizeTaskDateKey(state.previousDayPending?.dateKey || state.previousDayArchive?.dateKey || "");
-    if (!previousDayKey || previousDayKey !== targetDateKey) return null;
+    if (!previousDayKey || previousDayKey !== reportDateKey) return null;
     const report = state.previousDayPending?.report || state.previousDayArchive?.report;
-    return report ? normalizePreviousDayReport(report, targetDateKey) : null;
+    return report ? normalizePreviousDayReport(report, reportDateKey) : null;
   })();
 
   const overdueLine = previousReport && previousReport.completed && previousReport.completionType === "overdue"
@@ -4201,9 +4235,10 @@ function getTomorrowPrepReportStatus(dateKey = state.dateKey) {
   const lines = [
     `■ 夜の最終確認${completedAtMs > 0 && completedAtLabel ? `（${completedAtLabel}完了${durationText ? `・${durationText}` : ""}）` : (durationText ? `（${durationText}）` : "")}`,
     `舌下・ココア・カプセル：${medicineStatus}`,
-    `明日の学校準備：${schoolPrepSummary}${schoolPrepDetail.length > 0 ? `（${schoolPrepDetail.join("、")}）` : ""}${schoolPrepDurationText ? `（${schoolPrepDurationText}）` : ""}`,
+    `学校準備：${schoolPrepSummary}${schoolPrepDurationText ? `（${schoolPrepDurationText}）` : ""}`,
+    ...schoolPrepDetail,
     `黒ノート・カレンダー：${calendarStatus}`,
-    `明日の部活動：${clubStatus}`,
+    `部活動：${clubStatus}`,
     ...overdueLine
   ];
 
@@ -4248,20 +4283,28 @@ function buildDayEndCompactExtraReportLines(dateKey = state.dateKey) {
 
   const quickCheckParts = [];
   if (departure.length > 0) {
-    const departureLabel = String(state.departureCheck?.completedAtTimeLabel || departure[0] || "");
+    const departureLabel = String(departure[0] || "");
     const departureDuration = formatCheckDurationLabel(getCheckDurationForDate(dateKey, "departureCheck"));
-    quickCheckParts.push(`出発前チェック：${departureLabel}${departureDuration ? `（${departureDuration}）` : ""}`);
+    quickCheckParts.push(`出発前：${departureLabel}${departureDuration ? `（${departureDuration}）` : ""}`);
   }
   if (returnCheck.length > 0) {
-    const returnLabel = String(state.returnCheck?.completedAtTimeLabel || returnCheck[0] || "");
+    const returnLabel = String(returnCheck[0] || "");
     const returnDuration = formatCheckDurationLabel(getCheckDurationForDate(dateKey, "returnCheck"));
-    quickCheckParts.push(`帰宅時チェック：${returnLabel}${returnDuration ? `（${returnDuration}）` : ""}`);
+    quickCheckParts.push(`帰宅時：${returnLabel}${returnDuration ? `（${returnDuration}）` : ""}`);
   }
   if (quickCheckParts.length > 0) {
-    lines.push(quickCheckParts.join(" ／ "));
+    lines.push(quickCheckParts.join("／"));
   }
   if (medicine.length > 0) {
-    lines.push(`薬：${medicine.join(" ／ ")}`);
+    const medicineByLabel = new Map();
+    medicine.forEach((entry) => {
+      const match = entry.match(/^(.+?)\s+(.+)$/);
+      if (!match) return;
+      if (!medicineByLabel.has(match[1])) medicineByLabel.set(match[1], []);
+      medicineByLabel.get(match[1]).push(match[2]);
+    });
+    const medicineSummary = Array.from(medicineByLabel, ([label, times]) => `${label} ${times.join("、")}`).join("／");
+    if (medicineSummary) lines.push(`薬：${medicineSummary}`);
   }
 
   if (extra.homeworkEntries.length > 0) {
@@ -10583,11 +10626,6 @@ function renderResult() {
   const totalPlanned = sumPlanned(targetTasks);
   const totalActual = sumActualMinutes(targetTasks);
   const report = buildResultReportText(targetTasks, done, deferred, discarded, unfinished, totalActual, targetDateKey);
-  const reportDisplayTasks = targetTasks.map((task) => ({
-    ...task,
-    name: getReportedTaskName(task)
-  }));
-
   renderScreen(`
     <h3>保護者への報告文</h3>
     <div id="resultReportText" class="report-box result-report-box"></div>
@@ -10623,7 +10661,7 @@ function renderResult() {
     list.appendChild(li);
   });
 
-  document.getElementById("resultReportText").innerHTML = buildResultReportHtml(reportDisplayTasks, done.length, unfinished, totalActual, targetDateKey);
+  document.getElementById("resultReportText").innerHTML = buildResultReportHtml(targetTasks, done.length, totalActual, targetDateKey);
   document.getElementById("endDayBtn").addEventListener("click", () => {
     setResultTargetDateKey(targetDateKey);
     changePhase("dayEnd");
@@ -10650,7 +10688,7 @@ function renderDayEnd() {
     <p id="dayEndMsg" class="helper"></p>
   `);
 
-  document.getElementById("dayEndReport").innerHTML = buildResultReportHtml(targetTasks, done.length, unfinished, totalActual, targetDateKey);
+  document.getElementById("dayEndReport").innerHTML = buildResultReportHtml(targetTasks, done.length, totalActual, targetDateKey);
   document.getElementById("copyDayEndBtn").addEventListener("click", async () => {
     if (!confirmLargeActualGapBeforeSend()) return;
     const ok = await copyToClipboard(report);
@@ -10682,38 +10720,23 @@ function buildResultReportText(targetTasks, done, deferred, discarded, unfinishe
     .filter((task) => task.status !== "done")
     .map((task) => getReportedTaskName(task))
     .join("、");
-  const unfinishedLine = unfinishedNames
-    ? `未完了：${unfinished}件（${unfinishedNames}）`
-    : `未完了：${unfinished}件`;
   const lines = [
     `【${title}】`,
+    `完了：${done.length}/${targetTasks.length}件${unfinishedNames ? `（未完了：${unfinishedNames}）` : ""}`,
+    `時間：予定${formatMinutesAsHourMinute(sumPlanned(targetTasks))}／実績${formatMinutesAsHourMinute(totalActual)}`,
     "",
-    `予定：${targetTasks.length}件`,
-    `完了：${done.length}件`,
-    unfinishedLine,
-    "",
-    `予定時間：${formatMinutesAsHourMinute(sumPlanned(targetTasks))}`,
-    `実績時間：${formatMinutesAsHourMinute(totalActual)}`,
-    ""
+    "■ 学習実績（予定→実績・分）"
   ];
 
   targetTasks.forEach((task, index) => {
-    const contentWrapPrefix = `\t${"　".repeat(3)}`;
-    lines.push(`${toCircledNumber(index + 1)}\t${getReportedTaskName(task)}　予定 ${task.plannedMinutes}分　実績 ${secondsToMinutes(task.actualSeconds)}分`);
-    const contentParts = splitReportContent(task.content || "(未入力)", 30);
-    lines.push(`\t内容：${contentParts[0] || "(未入力)"}`);
-    for (let i = 1; i < contentParts.length; i += 1) {
-      lines.push(`${contentWrapPrefix}${contentParts[i]}`);
-    }
-    if (task.status === "deferred" || task.status === "discarded") {
-      lines.push(`メモ：${task.memo || "(未入力)"}`);
-    }
-    lines.push("");
+    const taskLines = getResultReportTaskLines(task, index);
+    lines.push(taskLines.mainLine);
+    if (taskLines.memoLine) lines.push(taskLines.memoLine);
   });
 
   const extraLines = buildDayEndCompactExtraReportLines(dateKey);
   if (extraLines.length > 0) {
-    lines.push("", "■ その他の完了記録", "");
+    lines.push("", "■ その他の完了記録");
     lines.push(...extraLines);
   }
 
@@ -10721,7 +10744,7 @@ function buildResultReportText(targetTasks, done, deferred, discarded, unfinishe
   return lines.join("\n");
 }
 
-function buildResultReportHtml(targetTasks, doneCount, unfinishedCount, totalActual, dateKeyOverride = getResultTargetDateKey()) {
+function buildResultReportHtml(targetTasks, doneCount, totalActual, dateKeyOverride = getResultTargetDateKey()) {
   const dateKey = normalizeTaskDateKey(dateKeyOverride) || normalizeTaskDateKey(state.dateKey) || getTodayKeyJst();
   const dateMatch = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   const title = dateMatch
@@ -10729,30 +10752,22 @@ function buildResultReportHtml(targetTasks, doneCount, unfinishedCount, totalAct
     : "本日結果";
   const unfinishedNames = targetTasks
     .filter((task) => task.status !== "done")
-    .map((task) => task.name)
+    .map((task) => getReportedTaskName(task))
     .join("、");
-  const unfinishedLine = unfinishedNames
-    ? `未完了：${unfinishedCount}件（${unfinishedNames}）`
-    : `未完了：${unfinishedCount}件`;
 
   const lines = [
     `<p>【${escapeHtml(title)}】</p>`,
-    `<p>予定：${targetTasks.length}件</p>`,
-    `<p>完了：${doneCount}件</p>`,
-    `<p>${escapeHtml(unfinishedLine)}</p>`,
-    `<p>予定時間：${formatMinutesAsHourMinute(sumPlanned(targetTasks))}</p>`,
-    `<p>実績時間：${formatMinutesAsHourMinute(totalActual)}</p>`
+    `<p>完了：${doneCount}/${targetTasks.length}件${unfinishedNames ? `（未完了：${escapeHtml(unfinishedNames)}）` : ""}</p>`,
+    `<p>時間：予定${formatMinutesAsHourMinute(sumPlanned(targetTasks))}／実績${formatMinutesAsHourMinute(totalActual)}</p>`,
+    '<div class="result-report-gap"></div>',
+    '<p>■ 学習実績（予定→実績・分）</p>'
   ];
 
-  lines.push('<div class="result-report-gap"></div>');
-
   targetTasks.forEach((task, index) => {
+    const taskLines = getResultReportTaskLines(task, index);
     lines.push('<div class="result-report-task">');
-    lines.push(`<p>${toCircledNumber(index + 1)} ${escapeHtml(task.name)}　予定 ${task.plannedMinutes}分　実績 ${secondsToMinutes(task.actualSeconds)}分</p>`);
-    lines.push(`<div class="task-content-row result-report-content-row"><span class="task-content-label">内容：</span><span class="task-content-text">${escapeHtml(task.content || "(未入力)")}</span></div>`);
-    if (task.status === "deferred" || task.status === "discarded") {
-      lines.push(`<div class="task-content-row result-report-content-row"><span class="task-content-label">メモ：</span><span class="task-content-text">${escapeHtml(task.memo || "(未入力)")}</span></div>`);
-    }
+    lines.push(`<p>${escapeHtml(taskLines.mainLine)}</p>`);
+    if (taskLines.memoLine) lines.push(`<p>${escapeHtml(taskLines.memoLine)}</p>`);
     lines.push('</div>');
   });
 
@@ -10768,6 +10783,19 @@ function buildResultReportHtml(targetTasks, doneCount, unfinishedCount, totalAct
   }
 
   return `<div class="result-report-lines">${lines.join("")}</div>`;
+}
+
+function getResultReportTaskLines(task, index) {
+  const taskName = String(task?.name || task?.taskName || "").trim();
+  const content = String(task?.content || "").trim();
+  const contentText = content && content !== taskName ? `　${content}` : "";
+  const statusMark = task?.status === "done" ? "○" : "×";
+  const mainLine = `${toCircledNumber(index + 1)} ${statusMark} ${getReportedTaskName(task)}${contentText} ${task?.plannedMinutes || 0}→${secondsToMinutes(task?.actualSeconds)}`
+    .trim();
+  const memoLine = task?.status === "deferred" || task?.status === "discarded"
+    ? `　メモ：${task?.memo || "(未入力)"}`
+    : "";
+  return { mainLine, memoLine };
 }
 
 function hasLargeActualGap(task) {
