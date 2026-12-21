@@ -1052,6 +1052,12 @@ function normalizeSpecialTaskChecksByDate(raw) {
         if (checked === "club-ready" || checked === "club-none") normalized[key] = checked;
         return;
       }
+      if (key.startsWith("subject:")) {
+        normalized[key] = ["pending", "done", "not-needed"].includes(checked)
+          ? checked
+          : checked === true ? "done" : "pending";
+        return;
+      }
       normalized[key] = Boolean(checked);
     });
     if (Object.keys(normalized).length > 0) out[dateKey] = normalized;
@@ -4145,58 +4151,39 @@ function getTomorrowPrepReportStatus(dateKey = state.dateKey) {
 
   let schoolPrepSummary = "対象外";
   let schoolPrepDetail = [];
+  let unnecessaryCount = 0;
   const schoolPrepDurationMs = getCheckDurationForDate(targetDateKey, "tomorrowPrepSchoolPrep");
-  const savedSubjectChecks = Object.entries(checkMap).flatMap(([key, value]) => {
+  const specialSchedule = Boolean(checkMap.specialSchedule);
+  const savedSubjectItems = Object.entries(checkMap).flatMap(([key]) => {
     const match = key.match(/^subject:(.+):([^:]+)$/);
     if (!match || !itemLabels.includes(match[2])) return [];
-    return [{ subject: match[1], label: match[2], checked: Boolean(value) }];
+    return [{
+      subject: match[1],
+      label: match[2],
+      status: getTomorrowPrepItemState(checkMap, key)
+    }];
   });
-  const specialSchedule = Boolean(checkMap.specialSchedule);
   if (isOffDay) {
     schoolPrepSummary = "対象外（休日）";
   } else if (specialSchedule) {
-    if (savedSubjectChecks.length > 0) {
-      const checkedCount = savedSubjectChecks.filter((item) => item.checked).length;
-      schoolPrepSummary = `${checkedCount}/${savedSubjectChecks.length}${checkedCount === savedSubjectChecks.length ? " ○" : ""}`;
-      const uncheckedBySubject = new Map();
-      savedSubjectChecks.filter((item) => !item.checked).forEach((item) => {
-        if (!uncheckedBySubject.has(item.subject)) uncheckedBySubject.set(item.subject, []);
-        uncheckedBySubject.get(item.subject).push(item.label);
-      });
-      if (uncheckedBySubject.size > 0) {
-        const detail = Array.from(uncheckedBySubject, ([subject, labels]) => {
-          const itemSummary = labels.length === itemLabels.length ? `全${itemLabels.length}項目` : labels.join("・");
-          return `${subject}（${itemSummary}）`;
-        });
-        schoolPrepDetail = [`未確認：${detail.join("、")}`];
-      }
+    if (savedSubjectItems.length > 0) {
+      const report = buildTomorrowPrepSchoolPrepSummary(savedSubjectItems);
+      schoolPrepSummary = report.summary;
+      schoolPrepDetail = report.detail;
+      unnecessaryCount = report.unnecessaryCount;
     } else {
       schoolPrepSummary = "対象外（特別日程）";
     }
   } else if (scheduleItems.length > 0) {
-    const totalTargetCount = scheduleItems.length * itemLabels.length;
-    let checkedCount = 0;
-    const uncheckedBySubject = new Map();
-    scheduleItems.forEach((subject) => {
-      itemLabels.forEach((label) => {
-        const itemKey = `subject:${subject}:${label}`;
-        if (Boolean(checkMap[itemKey])) {
-          checkedCount += 1;
-        } else {
-          if (!uncheckedBySubject.has(subject)) uncheckedBySubject.set(subject, []);
-          uncheckedBySubject.get(subject).push(label);
-        }
-      });
-    });
-
-    schoolPrepSummary = `${checkedCount}/${totalTargetCount}${checkedCount === totalTargetCount ? " ○" : ""}`;
-    if (uncheckedBySubject.size > 0) {
-      const detail = Array.from(uncheckedBySubject, ([subject, labels]) => {
-        const itemSummary = labels.length === itemLabels.length ? `全${itemLabels.length}項目` : labels.join("・");
-        return `${subject}（${itemSummary}）`;
-      });
-      schoolPrepDetail = [`未確認：${detail.join("、")}`];
-    }
+    const schoolPrepItems = scheduleItems.flatMap((subject) => itemLabels.map((label) => ({
+      subject,
+      label,
+      status: getTomorrowPrepItemState(checkMap, `subject:${subject}:${label}`)
+    })));
+    const report = buildTomorrowPrepSchoolPrepSummary(schoolPrepItems);
+    schoolPrepSummary = report.summary;
+    schoolPrepDetail = report.detail;
+    unnecessaryCount = report.unnecessaryCount;
   } else {
     schoolPrepSummary = "対象外（授業なし）";
   }
@@ -4232,10 +4219,14 @@ function getTomorrowPrepReportStatus(dateKey = state.dateKey) {
     : [];
 
   const schoolPrepDurationText = formatCheckDurationLabel(schoolPrepDurationMs);
+  const schoolPrepMeta = [
+    schoolPrepDurationText,
+    unnecessaryCount > 0 ? `不要${unnecessaryCount}件` : ""
+  ].filter(Boolean);
   const lines = [
     `■ 夜の最終確認${completedAtMs > 0 && completedAtLabel ? `（${completedAtLabel}完了${durationText ? `・${durationText}` : ""}）` : (durationText ? `（${durationText}）` : "")}`,
     `舌下・ココア・カプセル：${medicineStatus}`,
-    `学校準備：${schoolPrepSummary}${schoolPrepDurationText ? `（${schoolPrepDurationText}）` : ""}`,
+    `学校準備：${schoolPrepSummary}${schoolPrepMeta.length > 0 ? `（${schoolPrepMeta.join("・")}）` : ""}`,
     ...schoolPrepDetail,
     `黒ノート・カレンダー：${calendarStatus}`,
     `部活動：${clubStatus}`,
@@ -8820,6 +8811,51 @@ function getTomorrowPrepCheckMap(dateKey = getTodayKeyJst()) {
   return out;
 }
 
+function getTomorrowPrepItemState(checkMap, itemKey) {
+  const value = checkMap[itemKey];
+  if (value === "done" || value === "not-needed" || value === "pending") return value;
+  return value === true ? "done" : "pending";
+}
+
+function getNextTomorrowPrepItemState(itemState) {
+  const stateOrder = ["pending", "done", "not-needed"];
+  const currentIndex = stateOrder.indexOf(itemState);
+  return stateOrder[(currentIndex + 1) % stateOrder.length];
+}
+
+function formatTomorrowPrepSubjectGroups(items) {
+  const itemsBySubject = new Map();
+  items.forEach(({ subject, label }) => {
+    if (!itemsBySubject.has(subject)) itemsBySubject.set(subject, []);
+    itemsBySubject.get(subject).push(label);
+  });
+  return Array.from(itemsBySubject, ([subject, labels]) => {
+    const itemSummary = labels.length === TOMORROW_PREP_CHECK_ITEM_LABELS.length
+      ? `全${TOMORROW_PREP_CHECK_ITEM_LABELS.length}項目`
+      : labels.join("・");
+    return `${subject}（${itemSummary}）`;
+  }).join("、");
+}
+
+function buildTomorrowPrepSchoolPrepSummary(items) {
+  const pendingItems = items.filter((item) => item.status === "pending");
+  const doneCount = items.filter((item) => item.status === "done").length;
+  const unnecessaryItems = items.filter((item) => item.status === "not-needed");
+  const unnecessaryCount = unnecessaryItems.length;
+  const requiredCount = items.length - unnecessaryCount;
+  const summary = requiredCount === 0
+    ? "全項目不要"
+    : `${doneCount}/${requiredCount}${pendingItems.length === 0 ? " ○" : ""}`;
+  const detail = [];
+  if (pendingItems.length > 0) {
+    detail.push(`未確認：${formatTomorrowPrepSubjectGroups(pendingItems)}`);
+  }
+  if (unnecessaryCount > 0) {
+    detail.push(`不要：${formatTomorrowPrepSubjectGroups(unnecessaryItems)}`);
+  }
+  return { summary, detail, unnecessaryCount };
+}
+
 function isJapaneseHolidayDateKey(dateKey) {
   const match = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return false;
@@ -8919,6 +8955,14 @@ function setTomorrowPrepCheck(dateKey, key, value) {
     return;
   }
 
+  if (safeKey.startsWith("subject:")) {
+    const nextState = ["pending", "done", "not-needed"].includes(value) ? value : "pending";
+    state.specialTaskChecksByDate[normalizedDateKey][safeKey] = nextState;
+    touchCheckTiming(normalizedDateKey, "tomorrowPrepSchoolPrep", Date.now());
+    saveState();
+    return;
+  }
+
   state.specialTaskChecksByDate[normalizedDateKey][safeKey] = Boolean(value);
   touchCheckTiming(normalizedDateKey, "tomorrowPrepSchoolPrep", Date.now());
   saveState();
@@ -8938,25 +8982,27 @@ function renderTomorrowPrepFinalCheckScreen() {
     ? '<p class="helper">授業はありません。</p>'
     : scheduleItems.map((subject) => {
       const subjectKey = `subject:${subject}`;
-      const cellInputs = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
+      const stateButtons = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
         const itemKey = `${subjectKey}:${label}`;
-        const checked = Boolean(checkMap[itemKey]);
+        const itemState = getTomorrowPrepItemState(checkMap, itemKey);
+        const stateLabel = itemState === "done" ? "済" : itemState === "not-needed" ? "不要" : "未";
         return `
           <td class="tomorrow-prep-check-cell">
-            <input
-              type="checkbox"
+            <button
+              type="button"
+              class="tomorrow-prep-state-button is-${itemState}"
               data-tomorrow-prep-check="${escapeHtml(itemKey)}"
-              aria-label="${escapeHtml(subject)}：${escapeHtml(label)}"
-              ${checked ? "checked" : ""}
-              ${isOffDay ? "disabled" : ""}
-            />
+              data-check-state="${itemState}"
+              aria-label="${escapeHtml(subject)}：${escapeHtml(label)}（${stateLabel}）"
+              ${isOffDay || checkMap.specialSchedule ? "disabled" : ""}
+            >${stateLabel}</button>
           </td>
         `;
       }).join("");
       return `
         <tr class="tomorrow-prep-subject-row">
           <th scope="row" class="tomorrow-prep-subject-name">${escapeHtml(subject)}</th>
-          ${cellInputs}
+          ${stateButtons}
         </tr>
       `;
     }).join("");
@@ -9013,12 +9059,30 @@ function renderTomorrowPrepFinalCheckScreen() {
     </div>
   `);
 
+  document.querySelectorAll("button[data-tomorrow-prep-check^='subject:']").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      const key = String(event.currentTarget.getAttribute("data-tomorrow-prep-check") || "").trim();
+      if (!key.startsWith("subject:")) return;
+      const targetDateKey = getTomorrowPrepTargetDateKey();
+      const currentState = getTomorrowPrepItemState(getTomorrowPrepCheckMap(targetDateKey), key);
+      const nextState = getNextTomorrowPrepItemState(currentState);
+      const stateLabels = { pending: "未", done: "済", "not-needed": "不要" };
+
+      setTomorrowPrepCheck(targetDateKey, key, nextState);
+      event.currentTarget.dataset.checkState = nextState;
+      event.currentTarget.classList.remove("is-pending", "is-done", "is-not-needed");
+      event.currentTarget.classList.add(`is-${nextState}`);
+      event.currentTarget.textContent = stateLabels[nextState];
+      event.currentTarget.setAttribute("aria-label", `${key.slice("subject:".length).replace(":", "：")}（${stateLabels[nextState]}）`);
+      touchCheckTiming(targetDateKey, "tomorrowPrep", Date.now());
+    });
+  });
+
   document.querySelectorAll("input[data-tomorrow-prep-check]").forEach((input) => {
     input.addEventListener("change", (event) => {
       const key = String(event.target.getAttribute("data-tomorrow-prep-check") || "").trim();
       if (!key) return;
       const targetDateKey = getTomorrowPrepTargetDateKey();
-
       if (key === "clubActivity") {
         const nextValue = String(event.target.value || "").trim();
         setTomorrowPrepCheck(targetDateKey, key, nextValue);
@@ -9028,14 +9092,15 @@ function renderTomorrowPrepFinalCheckScreen() {
 
       const checked = Boolean(event.target.checked);
       setTomorrowPrepCheck(targetDateKey, key, checked);
-      if (key === "medicine" || key === "calendarCheck" || key.startsWith("subject:")) {
+      if (key === "medicine" || key === "calendarCheck") {
         touchCheckTiming(targetDateKey, "tomorrowPrepSchoolPrep", Date.now());
       }
       touchCheckTiming(targetDateKey, "tomorrowPrep", Date.now());
 
       if (key === "specialSchedule") {
         const shouldDisable = checked || isOffDay;
-        document.querySelectorAll("input[data-tomorrow-prep-check]").forEach((subjectInput) => {
+        document.querySelector(".subject-check-list")?.classList.toggle("is-disabled", shouldDisable);
+        document.querySelectorAll("button[data-tomorrow-prep-check^='subject:']").forEach((subjectInput) => {
           const subjectKey = String(subjectInput.getAttribute("data-tomorrow-prep-check") || "");
           if (subjectKey.startsWith("subject:") && subjectKey.includes(":")) {
             subjectInput.disabled = shouldDisable;
@@ -10777,7 +10842,8 @@ function buildResultReportHtml(targetTasks, doneCount, totalActual, dateKeyOverr
     lines.push('<div class="result-report-task">');
     lines.push('<p>■ その他の完了記録</p>');
     extraLines.forEach((line) => {
-      lines.push(`<p>${escapeHtml(line)}</p>`);
+      const className = line.startsWith("未確認：") ? ' class="result-report-unconfirmed"' : "";
+      lines.push(`<p${className}>${escapeHtml(line)}</p>`);
     });
     lines.push('</div>');
   }
@@ -11777,11 +11843,21 @@ function getCompletedCheckReviewMarkup(kind) {
     const targetDateKey = getTomorrowPrepTargetDateKey();
     const scheduleItems = getTomorrowPrepScheduleForDate(targetDateKey);
     const checkMap = getTomorrowPrepCheckMap(targetDateKey);
+    const isOffDay = getWeekdayKeyByDateKey(targetDateKey) === "sun" || isJapaneseHolidayDateKey(targetDateKey);
+    if (isOffDay || checkMap.specialSchedule) {
+      const reason = checkMap.specialSchedule ? "対象外（特別日程）" : "対象外（休日）";
+      return `
+        <h3>明日の準備・最終確認</h3>
+        <p class="home-completed-check-review-meta">対象日：${escapeHtml(formatHomeDateHeading(targetDateKey))}</p>
+        <p>${reason}</p>
+      `;
+    }
     const listHtml = scheduleItems.map((subject) => {
       const itemEntries = TOMORROW_PREP_CHECK_ITEM_LABELS.map((label) => {
         const itemKey = `subject:${subject}:${label}`;
-        const checked = Boolean(checkMap[itemKey]);
-        return `<li><span>${checked ? "☑" : "□"}</span><strong>${escapeHtml(subject)}：${escapeHtml(label)}</strong></li>`;
+        const itemState = getTomorrowPrepItemState(checkMap, itemKey);
+        const stateLabel = itemState === "done" ? "済" : itemState === "not-needed" ? "不要" : "未";
+        return `<li><span>${stateLabel}</span><strong>${escapeHtml(subject)}：${escapeHtml(label)}</strong></li>`;
       }).join("");
       return itemEntries;
     }).join("");

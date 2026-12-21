@@ -881,12 +881,38 @@ button:disabled {
   width: 22%;
 }
 
-.tomorrow-prep-check-cell input[type="checkbox"] {
+.tomorrow-prep-state-button {
   display: block;
-  width: 18px;
-  min-width: 18px;
-  height: 18px;
+  width: 100%;
+  max-width: 60px;
+  min-height: 32px;
   margin: 0 auto;
+  padding: 3px 2px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 900;
+  line-height: 1;
+  touch-action: manipulation;
+}
+
+.tomorrow-prep-state-button.is-pending {
+  color: #8f2d2d;
+  border-color: #efcaca;
+  background: #fff0f0;
+}
+
+.tomorrow-prep-state-button.is-done {
+  color: #23603a;
+  border-color: #c3e3ce;
+  background: #eaf7ee;
+}
+
+.tomorrow-prep-state-button.is-not-needed {
+  color: #555d66;
+  border-color: #d7dce1;
+  background: #f0f2f4;
 }
 
 .tomorrow-prep-subject-header,
@@ -910,7 +936,7 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.subject-check-list.is-disabled .tomorrow-prep-check-cell input[type="checkbox"] {
+.subject-check-list.is-disabled .tomorrow-prep-state-button {
   cursor: not-allowed;
 }
 
@@ -1278,6 +1304,11 @@ button:disabled {
 
 .result-report-lines p {
   margin: 4px 0;
+}
+
+.result-report-unconfirmed {
+  color: #a32626;
+  font-weight: 900;
 }
 
 .result-report-gap {
