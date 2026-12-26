@@ -321,6 +321,7 @@ let notificationChannelDebugMessage = "";
 let localNotificationsPluginRef = null;
 let ringtonePickerPluginRef = null;
 let planningRecurringPickerOpen = false;
+let gptImportPanel = { open: false, text: "", preview: null, error: "" };
 let planningCollapseState = createPlanningCollapseState();
 let localNotificationListenerRegistered = false;
 let lastAppliedNotificationSoundConfigHash = "";
@@ -872,6 +873,8 @@ function createTask(name, plannedMinutes, content, meta = {}) {
     recurringPlanId: typeof meta.recurringPlanId === "string" ? meta.recurringPlanId : null,
     recurringDateKey: typeof meta.recurringDateKey === "string" ? meta.recurringDateKey : null,
     homeworkId: typeof meta.homeworkId === "string" ? meta.homeworkId : null,
+    plannedStartTime: normalizeGptPlannedStartTime(meta.plannedStartTime) || null,
+    gptImportId: typeof meta.gptImportId === "string" && meta.gptImportId ? meta.gptImportId : null,
     status: "pending",
     actualSeconds: null,
     memo: "",
@@ -902,6 +905,8 @@ function normalizeTask(task, fallbackDateKey = "") {
     recurringPlanId: typeof task.recurringPlanId === "string" ? task.recurringPlanId : null,
     recurringDateKey: normalizedRecurringDateKey || null,
     homeworkId: typeof task.homeworkId === "string" ? task.homeworkId : null,
+    plannedStartTime: normalizeGptPlannedStartTime(task.plannedStartTime) || null,
+    gptImportId: typeof task.gptImportId === "string" && task.gptImportId ? task.gptImportId : null,
     status: ["pending", "paused", "done", "deferred", "discarded"].includes(task.status) ? task.status : "pending",
     actualSeconds: typeof task.actualSeconds === "number" ? task.actualSeconds : null,
     memo: String(task.memo || ""),
@@ -3631,6 +3636,7 @@ function renderHome() {
       state.planningTargetDateKey = displayedDateKey;
       state.planningForm = createPlanningForm();
       planningRecurringPickerOpen = false;
+      gptImportPanel = { open: false, text: "", preview: null, error: "" };
       changePhase("planning", false);
     });
   }
@@ -7937,6 +7943,10 @@ function renderPlanning() {
       <button id="addRecurringBulkBtn" class="btn-sub" type="button" ${getBusyDisabledAttr()}>定期予定を一括追加</button>
       <button id="openRecurringPickerBtn" class="btn-quiet" type="button" ${getBusyDisabledAttr()}>定期予定を個別追加</button>
     </div>
+    <div class="btn-row compact-stack">
+      <button id="openGptImportBtn" class="btn-sub" type="button" ${getBusyDisabledAttr()}>GPTから予定を取り込む</button>
+    </div>
+    ${renderGptImportPanel()}
     ${recurringPickerHtml}
     <ul id="taskList" class="task-list compact-task-list"></ul>
 
@@ -8028,7 +8038,7 @@ function renderTaskListForPlanning(planningTasks = getPlanningVisibleTasks()) {
     const li = document.createElement("li");
     li.className = `task-card compact-task-row${state.planningForm.targetId === task.id ? " editing-row" : ""}`;
     li.innerHTML = `
-      <div class="task-inline-text">${escapeHtml(task.name)} <span>${task.plannedMinutes}分</span> ${done ? '<span class="status-chip">完了</span>' : ""}</div>
+      <div class="task-inline-text">${escapeHtml(task.name)} <span>${task.plannedMinutes}分</span>${task.plannedStartTime ? ` <span>${escapeHtml(task.plannedStartTime)}〜</span>` : ""} ${done ? '<span class="status-chip">完了</span>' : ""}</div>
       <div class="task-inline-actions">
         <button type="button" class="btn-mini btn-quiet" data-action="up" data-id="${task.id}" ${getBusyDisabledAttr()}>↑</button>
         <button type="button" class="btn-mini btn-quiet" data-action="down" data-id="${task.id}" ${getBusyDisabledAttr()}>↓</button>
@@ -8203,6 +8213,7 @@ function bindPlanningEvents() {
     });
   });
 
+  bindGptImportEvents();
   document.getElementById("goBtn").addEventListener("click", onGoToPlanConfirm);
 }
 
@@ -8386,7 +8397,7 @@ function renderPlanConfirm() {
     const li = document.createElement("li");
     li.className = "confirm-item";
     li.innerHTML = `
-      <p class="confirm-head">${escapeHtml(task.name)}　${task.plannedMinutes}分</p>
+      <p class="confirm-head">${escapeHtml(task.name)}　${task.plannedMinutes}分${task.plannedStartTime ? `　${escapeHtml(task.plannedStartTime)}〜` : ""}</p>
       <div class="task-content-row confirm-body"><span class="task-content-label">内容：</span><span class="task-content-text">${escapeHtml(task.content)}</span></div>
     `;
     list.appendChild(li);
@@ -12060,6 +12071,201 @@ function addRecurringPlansToDate(dateKey, planIds = []) {
     added += 1;
   });
   return { added, skipped };
+}
+
+const GPT_IMPORT_SCHEMA = "selfsupport-study-plan";
+const GPT_IMPORT_MAX_TASKS = 30;
+
+function normalizeGptPlannedStartTime(value) {
+  const m = String(value ?? "").trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return "";
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (hour > 23 || minute > 59) return "";
+  return `${String(hour).padStart(2, "0")}:${m[2]}`;
+}
+
+// Study tasks are the plain ones; recurring (fixed), homework-linked and the prep check task are kept.
+function isGptReplaceableStudyTask(task) {
+  return !task.recurringPlanId && !task.homeworkId && !isTomorrowPrepFinalCheckTask(task);
+}
+
+function parseGptPlanJson(rawText, planningDateKey) {
+  const text = String(rawText || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  if (!text) return { error: "JSONを貼り付けてください。" };
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    return { error: "JSONの形式が正しくありません。GPTの出力をそのまま貼り付けてください。" };
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return { error: "JSONの形式が正しくありません。" };
+  if (data.schema !== GPT_IMPORT_SCHEMA || data.version !== 1) {
+    return { error: `schema は "${GPT_IMPORT_SCHEMA}"、version は 1 を指定してください。` };
+  }
+
+  const targetDateKey = normalizeTaskDateKey(data.targetDate);
+  const dayNumber = getDateKeyDayNumber(targetDateKey);
+  if (!targetDateKey || dayNumber === null || new Date(dayNumber * 86400000).toISOString().slice(0, 10) !== targetDateKey) {
+    return { error: "targetDate は YYYY-MM-DD 形式の実在する日付にしてください。" };
+  }
+  if (dayNumber <= getDateKeyDayNumber(getTodayKeyJst())) {
+    return { error: "当日以前の予定は取り込めません。翌日以降の日付にしてください。" };
+  }
+  if (targetDateKey !== normalizeTaskDateKey(planningDateKey)) {
+    return { error: `取込対象日（${targetDateKey}）が、いま開いている予定入力の日付（${planningDateKey}）と違います。` };
+  }
+
+  const importId = data.importId === undefined || data.importId === null ? "" : String(data.importId).trim();
+  if (importId.length > 64) return { error: "importId は64文字以内にしてください。" };
+
+  if (!Array.isArray(data.tasks) || data.tasks.length === 0) return { error: "tasks が空です。" };
+  if (data.tasks.length > GPT_IMPORT_MAX_TASKS) return { error: `tasks は${GPT_IMPORT_MAX_TASKS}件までです。` };
+
+  const items = [];
+  for (let i = 0; i < data.tasks.length; i += 1) {
+    const raw = data.tasks[i];
+    const label = `tasks[${i + 1}]`;
+    if (!raw || typeof raw !== "object") return { error: `${label}: 形式が正しくありません。` };
+    let name = String(raw.name ?? "").trim();
+    if (!name) return { error: `${label}: name がありません。` };
+    const minutes = Number(raw.plannedMinutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 600) {
+      return { error: `${label}: plannedMinutes は1〜600の整数にしてください。` };
+    }
+    if (raw.problemCount !== undefined && raw.problemCount !== null) {
+      const count = Number(raw.problemCount);
+      if (!Number.isInteger(count) || count < 1 || count > 999) {
+        return { error: `${label}: problemCount は1〜999の整数にしてください。` };
+      }
+      if (!/\d+\s*題/.test(name)) name = `${name}（${count}題）`;
+    }
+    if (name.length > 60) return { error: `${label}: name が長すぎます（60文字以内）。` };
+    let plannedStartTime = "";
+    if (raw.plannedStartTime !== undefined && raw.plannedStartTime !== null && raw.plannedStartTime !== "") {
+      plannedStartTime = normalizeGptPlannedStartTime(raw.plannedStartTime);
+      if (!plannedStartTime) return { error: `${label}: plannedStartTime は HH:MM 形式にしてください。` };
+    }
+    let order = i + 1;
+    if (raw.order !== undefined && raw.order !== null) {
+      order = Number(raw.order);
+      if (!Number.isInteger(order) || order < 1) return { error: `${label}: order は1以上の整数にしてください。` };
+    }
+    items.push({ name, plannedMinutes: minutes, plannedStartTime, order, index: i });
+  }
+  items.sort((a, b) => (a.order - b.order) || (a.index - b.index));
+
+  const existing = getTasksForDate(targetDateKey);
+  return {
+    plan: {
+      importId,
+      targetDateKey,
+      tasks: items.map(({ name, plannedMinutes, plannedStartTime }) => ({ name, plannedMinutes, plannedStartTime })),
+      replacedNames: existing.filter(isGptReplaceableStudyTask).map((task) => task.name),
+      keptCount: existing.filter((task) => !isGptReplaceableStudyTask(task)).length,
+      alreadyImported: Boolean(importId) && existing.some((task) => task.gptImportId === importId)
+    }
+  };
+}
+
+function applyGptPlanImport(plan) {
+  const dateKey = plan.targetDateKey;
+  if (getDateKeyDayNumber(dateKey) <= getDateKeyDayNumber(getTodayKeyJst())) return false;
+  const newTasks = plan.tasks.map((item) => createTask(item.name, item.plannedMinutes, "", {
+    targetDateKey: dateKey,
+    plannedStartTime: item.plannedStartTime,
+    gptImportId: plan.importId
+  }));
+  const result = [];
+  let inserted = false;
+  state.tasks.forEach((task) => {
+    if (isTaskForDate(task, dateKey) && isGptReplaceableStudyTask(task)) {
+      if (!inserted) {
+        result.push(...newTasks);
+        inserted = true;
+      }
+      return;
+    }
+    result.push(task);
+  });
+  if (!inserted) result.push(...newTasks);
+  state.tasks = result;
+  if (state.planningForm.mode === "edit") state.planningForm = createPlanningForm();
+  return true;
+}
+
+function renderGptImportPanel() {
+  const panel = gptImportPanel;
+  if (!panel.open) return "";
+  const preview = panel.preview;
+  let previewHtml = "";
+  if (preview) {
+    const total = preview.tasks.reduce((sum, item) => sum + item.plannedMinutes, 0);
+    previewHtml = `
+      <p class="helper">${escapeHtml(formatHomeDateHeading(preview.targetDateKey))} に次の内容で置き換えます。</p>
+      ${preview.alreadyImported ? '<p class="helper">※ 同じ importId を取込済みです。再取込すると手動で修正した内容は上書きされます。</p>' : ""}
+      <ol class="confirm-list">${preview.tasks.map((item) => `<li>${escapeHtml(item.name)} <span>${item.plannedMinutes}分</span>${item.plannedStartTime ? ` <span>（${escapeHtml(item.plannedStartTime)}〜）</span>` : ""}</li>`).join("")}</ol>
+      <p class="helper">学習予定時間の合計 ${escapeHtml(formatStudyTotalDuration(total))}</p>
+      <p class="helper">置き換えられる既存の学習タスク: ${preview.replacedNames.length}件 / 影響を受けない固定・その他タスク: ${preview.keptCount}件</p>
+      <div class="btn-row compact-stack">
+        <button id="gptImportApplyBtn" class="btn-main" type="button" ${getBusyDisabledAttr()}>この内容で置き換えて登録</button>
+      </div>
+    `;
+  }
+  return `
+    <div class="task-card">
+      <h3>GPTから予定を取り込む</h3>
+      <textarea id="gptImportText" rows="8" placeholder="GPTが出力したJSONを貼り付け">${escapeHtml(panel.text)}</textarea>
+      ${panel.error ? `<p class="helper" role="alert">${escapeHtml(panel.error)}</p>` : ""}
+      <div class="btn-row compact-stack">
+        <button id="gptImportPreviewBtn" class="btn-sub" type="button" ${getBusyDisabledAttr()}>内容を確認</button>
+        <button id="gptImportCloseBtn" class="btn-quiet" type="button" ${getBusyDisabledAttr()}>閉じる</button>
+      </div>
+      ${previewHtml}
+    </div>
+  `;
+}
+
+function bindGptImportEvents() {
+  document.getElementById("openGptImportBtn")?.addEventListener("click", () => {
+    gptImportPanel = { ...gptImportPanel, open: !gptImportPanel.open };
+    renderPlanning();
+  });
+  document.getElementById("gptImportText")?.addEventListener("input", (e) => {
+    if (shouldSkipInputWhileComposing(e)) return;
+    gptImportPanel.text = e.target.value;
+    gptImportPanel.preview = null;
+    gptImportPanel.error = "";
+  });
+  document.getElementById("gptImportPreviewBtn")?.addEventListener("click", () => {
+    const text = document.getElementById("gptImportText")?.value || "";
+    const result = parseGptPlanJson(text, getPlanningTargetDateKey());
+    gptImportPanel = { open: true, text, preview: result.plan || null, error: result.error || "" };
+    renderPlanning();
+  });
+  document.getElementById("gptImportCloseBtn")?.addEventListener("click", () => {
+    gptImportPanel = { open: false, text: "", preview: null, error: "" };
+    renderPlanning();
+  });
+  document.getElementById("gptImportApplyBtn")?.addEventListener("click", () => {
+    const preview = gptImportPanel.preview;
+    if (!preview) return;
+    const current = parseGptPlanJson(gptImportPanel.text, getPlanningTargetDateKey());
+    if (!current.plan) {
+      gptImportPanel.error = current.error;
+      renderPlanning();
+      return;
+    }
+    if (current.plan.replacedNames.length > 0
+      && !window.confirm(`既存の学習タスク${current.plan.replacedNames.length}件を、GPTの${current.plan.tasks.length}件に置き換えます。よろしいですか？`)) {
+      return;
+    }
+    if (!applyGptPlanImport(current.plan)) return;
+    saveState();
+    gptImportPanel = { open: false, text: "", preview: null, error: "" };
+    setUiNotice("success", `GPTの予定を取り込みました（${current.plan.tasks.length}件）`, { autoHideMs: 2600 });
+    renderPlanning();
+  });
 }
 
 function getPlanningTargetDateKey() {
