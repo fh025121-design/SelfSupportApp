@@ -875,6 +875,7 @@ function createTask(name, plannedMinutes, content, meta = {}) {
     homeworkId: typeof meta.homeworkId === "string" ? meta.homeworkId : null,
     plannedStartTime: normalizeGptPlannedStartTime(meta.plannedStartTime) || null,
     gptImportId: typeof meta.gptImportId === "string" && meta.gptImportId ? meta.gptImportId : null,
+    gptTaskKey: typeof meta.gptTaskKey === "string" && meta.gptTaskKey ? meta.gptTaskKey : null,
     status: "pending",
     actualSeconds: null,
     memo: "",
@@ -907,6 +908,7 @@ function normalizeTask(task, fallbackDateKey = "") {
     homeworkId: typeof task.homeworkId === "string" ? task.homeworkId : null,
     plannedStartTime: normalizeGptPlannedStartTime(task.plannedStartTime) || null,
     gptImportId: typeof task.gptImportId === "string" && task.gptImportId ? task.gptImportId : null,
+    gptTaskKey: typeof task.gptTaskKey === "string" && task.gptTaskKey ? task.gptTaskKey : null,
     status: ["pending", "paused", "done", "deferred", "discarded"].includes(task.status) ? task.status : "pending",
     actualSeconds: typeof task.actualSeconds === "number" ? task.actualSeconds : null,
     memo: String(task.memo || ""),
@@ -4456,6 +4458,7 @@ function buildGptDailyResultsExport(dateKey = getCompletionHistoryTargetDateKey(
       kind: kindOf(task),
       recurringPlanId: task.recurringPlanId || null,
       homeworkId: task.homeworkId || null,
+      gptTaskKey: task.gptTaskKey || null,
       status: taskStatusOf(task, segments, isRunning),
       plan: {
         minutes: task.plannedMinutes,
@@ -12445,9 +12448,88 @@ function normalizeGptPlannedStartTime(value) {
   return `${String(hour).padStart(2, "0")}:${m[2]}`;
 }
 
-// Study tasks are the plain ones; recurring (fixed), homework-linked and the prep check task are kept.
+// Study tasks are the plain ones; recurring (fixed) and homework-linked tasks are kept.
+// The final-check task is kept unless it was itself created by a GPT import.
 function isGptReplaceableStudyTask(task) {
-  return !task.recurringPlanId && !task.homeworkId && !isTomorrowPrepFinalCheckTask(task);
+  if (task.recurringPlanId || task.homeworkId) return false;
+  return !isTomorrowPrepFinalCheckTask(task) || Boolean(task.gptImportId);
+}
+
+function normalizeGptMatchName(name) {
+  return String(name || "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+}
+
+// A task counts as having results once it was started, has recorded time/memo, or is running.
+function gptTaskHasActuals(task, dateKey) {
+  if (task.status !== "pending") return true;
+  if (Number(task.actualSeconds) > 0) return true;
+  if (String(task.memo || "").trim() || String(task.closeAction || "").trim()) return true;
+  if (state.running?.taskId === task.id) return true;
+  const events = state.historyEventsByDate?.[dateKey];
+  return Array.isArray(events) && events.some((event) => event
+    && event.taskId === task.id && String(event.type || "").startsWith("task_"));
+}
+
+// Pure: classifies the import against current tasks without changing any data.
+function analyzeGptImport(items, dateKey) {
+  const existing = getTasksForDate(dateKey);
+  const study = existing.filter(isGptReplaceableStudyTask);
+  const kept = study.filter((task) => gptTaskHasActuals(task, dateKey));
+  const unstarted = study.filter((task) => !gptTaskHasActuals(task, dateKey));
+  const protectedPool = existing.filter((task) => !isGptReplaceableStudyTask(task) && !task.homeworkId);
+  const used = new Set();
+  const rows = items.map((item, index) => ({ index, name: item.name, action: "new" }));
+  const normNames = items.map((item) => normalizeGptMatchName(item.name));
+
+  items.forEach((item, index) => {
+    if (!item.taskKey) return;
+    const keptHit = kept.find((task) => !used.has(task.id) && task.gptTaskKey === item.taskKey);
+    if (keptHit) {
+      used.add(keptHit.id);
+      rows[index] = { ...rows[index], action: "skip_kept", taskId: keptHit.id };
+      return;
+    }
+    const pendingHit = unstarted.find((task) => !used.has(task.id) && task.gptTaskKey === item.taskKey);
+    if (pendingHit) {
+      used.add(pendingHit.id);
+      rows[index] = { ...rows[index], action: "update", taskId: pendingHit.id };
+    }
+  });
+
+  const keysCompatible = (item, task) => !item.taskKey || !task.gptTaskKey || item.taskKey === task.gptTaskKey;
+  items.forEach((item, index) => {
+    if (rows[index].taskId) return;
+    const protectedHit = protectedPool.find((task) => !used.has(task.id) && normalizeGptMatchName(task.name) === normNames[index]);
+    if (protectedHit) {
+      used.add(protectedHit.id);
+      rows[index] = {
+        ...rows[index],
+        action: "protected_dup",
+        taskId: protectedHit.id,
+        dupLabel: protectedHit.recurringPlanId ? "定期予定" : "最終確認",
+        dupHasActuals: gptTaskHasActuals(protectedHit, dateKey)
+      };
+      return;
+    }
+    const pendingHit = unstarted.find((task) => !used.has(task.id) && normalizeGptMatchName(task.name) === normNames[index] && keysCompatible(item, task));
+    if (pendingHit) {
+      used.add(pendingHit.id);
+      rows[index] = { ...rows[index], action: "update", taskId: pendingHit.id };
+      return;
+    }
+    const keptHit = kept.find((task) => !used.has(task.id) && normalizeGptMatchName(task.name) === normNames[index] && keysCompatible(item, task));
+    if (keptHit) {
+      used.add(keptHit.id);
+      rows[index] = { ...rows[index], action: "skip_candidate", taskId: keptHit.id };
+    }
+  });
+
+  const matchedIds = new Set(rows.map((row) => row.taskId).filter(Boolean));
+  return {
+    rows,
+    keptTasks: kept.map((task) => ({ id: task.id, name: task.name, matched: matchedIds.has(task.id) })),
+    deleteTasks: unstarted.filter((task) => !matchedIds.has(task.id)).map((task) => ({ id: task.id, name: task.name }))
+  };
 }
 
 function parseGptPlanJson(rawText, planningDateKey) {
@@ -12469,8 +12551,8 @@ function parseGptPlanJson(rawText, planningDateKey) {
   if (!targetDateKey || dayNumber === null || new Date(dayNumber * 86400000).toISOString().slice(0, 10) !== targetDateKey) {
     return { error: "targetDate は YYYY-MM-DD 形式の実在する日付にしてください。" };
   }
-  if (dayNumber <= getDateKeyDayNumber(getTodayKeyJst())) {
-    return { error: "当日以前の予定は取り込めません。翌日以降の日付にしてください。" };
+  if (dayNumber < getDateKeyDayNumber(getTodayKeyJst())) {
+    return { error: "過去の日付の予定は取り込めません。当日または翌日以降の日付にしてください。" };
   }
   if (targetDateKey !== normalizeTaskDateKey(planningDateKey)) {
     return { error: `取込対象日（${targetDateKey}）が、いま開いている予定入力の日付（${planningDateKey}）と違います。` };
@@ -12511,45 +12593,83 @@ function parseGptPlanJson(rawText, planningDateKey) {
       order = Number(raw.order);
       if (!Number.isInteger(order) || order < 1) return { error: `${label}: order は1以上の整数にしてください。` };
     }
-    items.push({ name, plannedMinutes: minutes, plannedStartTime, order, index: i });
+    let taskKey = "";
+    if (raw.taskKey !== undefined && raw.taskKey !== null && raw.taskKey !== "") {
+      taskKey = String(raw.taskKey).trim();
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(taskKey)) return { error: `${label}: taskKey は半角英数字・-・_ の32文字以内にしてください。` };
+      if (items.some((item) => item.taskKey === taskKey)) return { error: `${label}: taskKey「${taskKey}」が重複しています。` };
+    }
+    items.push({ name, plannedMinutes: minutes, plannedStartTime, taskKey, order, index: i });
   }
   items.sort((a, b) => (a.order - b.order) || (a.index - b.index));
 
   const existing = getTasksForDate(targetDateKey);
+  const tasks = items.map(({ name, plannedMinutes, plannedStartTime, taskKey }) => ({ name, plannedMinutes, plannedStartTime, taskKey }));
   return {
     plan: {
       importId,
       targetDateKey,
-      tasks: items.map(({ name, plannedMinutes, plannedStartTime }) => ({ name, plannedMinutes, plannedStartTime })),
-      replacedNames: existing.filter(isGptReplaceableStudyTask).map((task) => task.name),
-      keptCount: existing.filter((task) => !isGptReplaceableStudyTask(task)).length,
+      isToday: targetDateKey === getTodayKeyJst(),
+      tasks,
+      analysis: analyzeGptImport(tasks, targetDateKey),
       alreadyImported: Boolean(importId) && existing.some((task) => task.gptImportId === importId)
     }
   };
 }
 
-function applyGptPlanImport(plan) {
+function applyGptPlanImport(plan, choices = {}) {
   const dateKey = plan.targetDateKey;
-  if (getDateKeyDayNumber(dateKey) <= getDateKeyDayNumber(getTodayKeyJst())) return false;
-  const newTasks = plan.tasks.map((item) => createTask(item.name, item.plannedMinutes, "", {
-    targetDateKey: dateKey,
-    plannedStartTime: item.plannedStartTime,
-    gptImportId: plan.importId
-  }));
-  const result = [];
-  let inserted = false;
+  if (getDateKeyDayNumber(dateKey) < getDateKeyDayNumber(getTodayKeyJst())) return false;
+  const analysis = plan.analysis;
+  const byId = new Map(state.tasks.map((task) => [task.id, task]));
+  const removeIds = new Set(analysis.deleteTasks.map((task) => task.id));
+  const updateIds = new Set();
+  const block = [];
+
+  plan.tasks.forEach((item, index) => {
+    const row = analysis.rows[index];
+    const makeNew = () => createTask(item.name, item.plannedMinutes, "", {
+      targetDateKey: dateKey,
+      plannedStartTime: item.plannedStartTime,
+      gptImportId: plan.importId,
+      gptTaskKey: item.taskKey
+    });
+    if (row.action === "update") {
+      const base = byId.get(row.taskId);
+      updateIds.add(row.taskId);
+      block.push({
+        ...base,
+        name: item.name,
+        plannedMinutes: item.plannedMinutes,
+        plannedStartTime: item.plannedStartTime || null,
+        gptImportId: plan.importId || base.gptImportId || null,
+        gptTaskKey: item.taskKey || base.gptTaskKey || null
+      });
+    } else if (row.action === "new") {
+      block.push(makeNew());
+    } else if (row.action === "skip_candidate" && choices.addCandidate?.[index]) {
+      block.push(makeNew());
+    } else if (row.action === "protected_dup" && choices.dupPriority?.[index] === "import" && !row.dupHasActuals) {
+      removeIds.add(row.taskId);
+      block.push(makeNew());
+    }
+  });
+
+  const keptIds = new Set(analysis.keptTasks.map((task) => task.id));
+  const rest = [];
+  let anchor = null;
+  let lastKeptIndex = -1;
   state.tasks.forEach((task) => {
-    if (isTaskForDate(task, dateKey) && isGptReplaceableStudyTask(task)) {
-      if (!inserted) {
-        result.push(...newTasks);
-        inserted = true;
-      }
+    if (isTaskForDate(task, dateKey) && (removeIds.has(task.id) || updateIds.has(task.id))) {
+      if (anchor === null) anchor = rest.length;
       return;
     }
-    result.push(task);
+    rest.push(task);
+    if (keptIds.has(task.id)) lastKeptIndex = rest.length - 1;
   });
-  if (!inserted) result.push(...newTasks);
-  state.tasks = result;
+  const insertAt = anchor === null ? rest.length : Math.max(anchor, lastKeptIndex + 1);
+  rest.splice(insertAt, 0, ...block);
+  state.tasks = rest;
   if (state.planningForm.mode === "edit") state.planningForm = createPlanningForm();
   return true;
 }
@@ -12561,14 +12681,46 @@ function renderGptImportPanel() {
   let previewHtml = "";
   if (preview) {
     const total = preview.tasks.reduce((sum, item) => sum + item.plannedMinutes, 0);
+    const analysis = preview.analysis;
+    const choices = panel.choices || {};
+    const rowHtml = (row) => {
+      const item = preview.tasks[row.index];
+      const time = `<span>${item.plannedMinutes}分</span>${item.plannedStartTime ? ` <span>（${escapeHtml(item.plannedStartTime)}〜）</span>` : ""}`;
+      const label = `${escapeHtml(item.name)} ${time}`;
+      if (row.action === "skip_candidate") {
+        return `<li>${label}<br><label class="helper"><input type="checkbox" data-gpt-add-candidate="${row.index}" ${choices.addCandidate?.[row.index] ? "checked" : ""}> 実績のある同名タスクとは別に追加する（未チェックなら追加しません）</label></li>`;
+      }
+      if (row.action === "protected_dup") {
+        if (row.dupHasActuals) {
+          return `<li>${label}<br><span class="helper">同名の${row.dupLabel}に実績があるため、アプリ側を残し取り込みません。</span></li>`;
+        }
+        const pick = choices.dupPriority?.[row.index] === "import" ? "import" : "app";
+        return `<li>${label}<br><span class="helper">同名の${row.dupLabel}が登録済みです。</span>
+          <label class="helper"><input type="radio" name="gptDup${row.index}" data-gpt-dup-priority="${row.index}" value="app" ${pick === "app" ? "checked" : ""}> アプリ側を残す（取り込まない）</label>
+          <label class="helper"><input type="radio" name="gptDup${row.index}" data-gpt-dup-priority="${row.index}" value="import" ${pick === "import" ? "checked" : ""}> 取込を優先（この日のアプリ側タスクを外す）</label></li>`;
+      }
+      return `<li>${label}</li>`;
+    };
+    const rowsOf = (...actions) => analysis.rows.filter((row) => actions.includes(row.action));
+    const section = (title, html) => (html ? `<p class="helper"><strong>${title}</strong></p>${html}` : "");
+    const listOf = (rows) => (rows.length ? `<ol class="confirm-list">${rows.map(rowHtml).join("")}</ol>` : "");
+    const namesOf = (tasks) => (tasks.length ? `<ul class="confirm-list">${tasks.map((task) => `<li>${escapeHtml(task.name)}</li>`).join("")}</ul>` : "");
+    const keptHtml = analysis.keptTasks.length
+      ? `<ul class="confirm-list">${analysis.keptTasks.map((task) => `<li>${escapeHtml(task.name)}${task.matched ? "（GPTの予定と同じタスクとして取込済み扱い）" : ""}</li>`).join("")}</ul>`
+      : "";
     previewHtml = `
-      <p class="helper">${escapeHtml(formatHomeDateHeading(preview.targetDateKey))} に次の内容で置き換えます。</p>
-      ${preview.alreadyImported ? '<p class="helper">※ 同じ importId を取込済みです。再取込すると手動で修正した内容は上書きされます。</p>' : ""}
-      <ol class="confirm-list">${preview.tasks.map((item) => `<li>${escapeHtml(item.name)} <span>${item.plannedMinutes}分</span>${item.plannedStartTime ? ` <span>（${escapeHtml(item.plannedStartTime)}〜）</span>` : ""}</li>`).join("")}</ol>
-      <p class="helper">学習予定時間の合計 ${escapeHtml(formatStudyTotalDuration(total))}</p>
-      <p class="helper">置き換えられる既存の学習タスク: ${preview.replacedNames.length}件 / 影響を受けない固定・その他タスク: ${preview.keptCount}件</p>
+      <p class="helper">${escapeHtml(formatHomeDateHeading(preview.targetDateKey))}${preview.isToday ? "（当日）" : ""} の学習予定を取り込みます。まだ登録していません。</p>
+      ${preview.alreadyImported ? '<p class="helper">※ 同じ importId を取込済みです。再取込すると未着手タスクの手動修正は上書きされます。</p>' : ""}
+      ${section("新規登録するタスク", listOf(rowsOf("new")))}
+      ${section("更新するタスク（未着手）", listOf(rowsOf("update")))}
+      ${section("保持する実績付きタスク（変更しません）", keptHtml)}
+      ${section("削除する未着手タスク", namesOf(analysis.deleteTasks))}
+      ${section("重複の可能性があるタスク", listOf(rowsOf("skip_candidate", "protected_dup")))}
+      ${section("取込済みとして追加しないタスク", listOf(rowsOf("skip_kept")))}
+      <p class="helper">GPT予定の合計 ${escapeHtml(formatStudyTotalDuration(total))}（${preview.tasks.length}件）。定期予定・宿題・生活管理には影響しません。</p>
       <div class="btn-row compact-stack">
-        <button id="gptImportApplyBtn" class="btn-main" type="button" ${getBusyDisabledAttr()}>この内容で置き換えて登録</button>
+        <button id="gptImportApplyBtn" class="btn-main" type="button" ${getBusyDisabledAttr()}>この内容で登録</button>
+        <button id="gptImportCancelBtn" class="btn-quiet" type="button" ${getBusyDisabledAttr()}>キャンセル</button>
       </div>
     `;
   }
@@ -12600,7 +12752,24 @@ function bindGptImportEvents() {
   document.getElementById("gptImportPreviewBtn")?.addEventListener("click", () => {
     const text = document.getElementById("gptImportText")?.value || "";
     const result = parseGptPlanJson(text, getPlanningTargetDateKey());
-    gptImportPanel = { open: true, text, preview: result.plan || null, error: result.error || "" };
+    gptImportPanel = { open: true, text, preview: result.plan || null, error: result.error || "", choices: {} };
+    renderPlanning();
+  });
+  document.querySelectorAll("[data-gpt-add-candidate]").forEach((el) => {
+    el.addEventListener("change", () => {
+      const choices = gptImportPanel.choices || (gptImportPanel.choices = {});
+      choices.addCandidate = { ...(choices.addCandidate || {}), [el.getAttribute("data-gpt-add-candidate")]: el.checked };
+    });
+  });
+  document.querySelectorAll("[data-gpt-dup-priority]").forEach((el) => {
+    el.addEventListener("change", () => {
+      if (!el.checked) return;
+      const choices = gptImportPanel.choices || (gptImportPanel.choices = {});
+      choices.dupPriority = { ...(choices.dupPriority || {}), [el.getAttribute("data-gpt-dup-priority")]: el.value };
+    });
+  });
+  document.getElementById("gptImportCancelBtn")?.addEventListener("click", () => {
+    gptImportPanel = { open: true, text: gptImportPanel.text, preview: null, error: "", choices: {} };
     renderPlanning();
   });
   document.getElementById("gptImportCloseBtn")?.addEventListener("click", () => {
@@ -12613,14 +12782,22 @@ function bindGptImportEvents() {
     const current = parseGptPlanJson(gptImportPanel.text, getPlanningTargetDateKey());
     if (!current.plan) {
       gptImportPanel.error = current.error;
+      gptImportPanel.preview = null;
       renderPlanning();
       return;
     }
-    if (current.plan.replacedNames.length > 0
-      && !window.confirm(`既存の学習タスク${current.plan.replacedNames.length}件を、GPTの${current.plan.tasks.length}件に置き換えます。よろしいですか？`)) {
+    if (JSON.stringify(current.plan.analysis) !== JSON.stringify(preview.analysis)
+      || current.plan.targetDateKey !== preview.targetDateKey) {
+      gptImportPanel = { ...gptImportPanel, preview: current.plan, choices: {}, error: "状況が変わったため確認内容を更新しました。内容を確認して、もう一度登録してください。" };
+      renderPlanning();
       return;
     }
-    if (!applyGptPlanImport(current.plan)) return;
+    const removeCount = current.plan.analysis.deleteTasks.length;
+    if (removeCount > 0
+      && !window.confirm(`未着手の学習タスク${removeCount}件を削除し、GPTの予定を登録します。実績のあるタスクは変更しません。よろしいですか？`)) {
+      return;
+    }
+    if (!applyGptPlanImport(current.plan, gptImportPanel.choices || {})) return;
     saveState();
     gptImportPanel = { open: false, text: "", preview: null, error: "" };
     setUiNotice("success", `GPTの予定を取り込みました（${current.plan.tasks.length}件）`, { autoHideMs: 2600 });
