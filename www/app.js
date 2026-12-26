@@ -12448,6 +12448,28 @@ function normalizeGptPlannedStartTime(value) {
   return `${String(hour).padStart(2, "0")}:${m[2]}`;
 }
 
+const GPT_PLAN_TIME_FIELDS = [
+  { key: "wakeUp", label: "起床" },
+  { key: "departure", label: "出発" },
+  { key: "returnHome", label: "帰宅" },
+  { key: "studyStart", label: "学習開始" }
+];
+
+// Omitted/null/empty entries keep the current value; invalid ones are errors.
+function parseGptPlanTimes(raw) {
+  const values = {};
+  if (raw === undefined || raw === null) return { values };
+  if (typeof raw !== "object" || Array.isArray(raw)) return { error: "planTimes はオブジェクトで指定してください。" };
+  for (const { key } of GPT_PLAN_TIME_FIELDS) {
+    const value = raw[key];
+    if (value === undefined || value === null || value === "") continue;
+    const normalized = normalizeGptPlannedStartTime(value);
+    if (!normalized) return { error: `planTimes.${key} は HH:MM 形式（24時間表記）にしてください。` };
+    values[key] = normalized;
+  }
+  return { values };
+}
+
 // Study tasks are the plain ones; recurring (fixed) and homework-linked tasks are kept.
 // The final-check task is kept unless it was itself created by a GPT import.
 function isGptReplaceableStudyTask(task) {
@@ -12603,6 +12625,9 @@ function parseGptPlanJson(rawText, planningDateKey) {
   }
   items.sort((a, b) => (a.order - b.order) || (a.index - b.index));
 
+  const planTimesResult = parseGptPlanTimes(data.planTimes);
+  if (planTimesResult.error) return { error: planTimesResult.error };
+
   const existing = getTasksForDate(targetDateKey);
   const tasks = items.map(({ name, plannedMinutes, plannedStartTime, taskKey }) => ({ name, plannedMinutes, plannedStartTime, taskKey }));
   return {
@@ -12611,6 +12636,12 @@ function parseGptPlanJson(rawText, planningDateKey) {
       targetDateKey,
       isToday: targetDateKey === getTodayKeyJst(),
       tasks,
+      planTimeChanges: GPT_PLAN_TIME_FIELDS.map(({ key, label }) => ({
+        key,
+        label,
+        before: state.planTimes?.[key] || "",
+        after: planTimesResult.values[key] || ""
+      })),
       analysis: analyzeGptImport(tasks, targetDateKey),
       alreadyImported: Boolean(importId) && existing.some((task) => task.gptImportId === importId)
     }
@@ -12670,6 +12701,13 @@ function applyGptPlanImport(plan, choices = {}) {
   const insertAt = anchor === null ? rest.length : Math.max(anchor, lastKeptIndex + 1);
   rest.splice(insertAt, 0, ...block);
   state.tasks = rest;
+  let departureChanged = false;
+  (plan.planTimeChanges || []).forEach((change) => {
+    if (!change.after || change.after === state.planTimes[change.key]) return;
+    state.planTimes[change.key] = change.after;
+    if (change.key === "departure") departureChanged = true;
+  });
+  if (departureChanged) refreshDepartureNotification();
   if (state.planningForm.mode === "edit") state.planningForm = createPlanningForm();
   return true;
 }
@@ -12705,12 +12743,19 @@ function renderGptImportPanel() {
     const section = (title, html) => (html ? `<p class="helper"><strong>${title}</strong></p>${html}` : "");
     const listOf = (rows) => (rows.length ? `<ol class="confirm-list">${rows.map(rowHtml).join("")}</ol>` : "");
     const namesOf = (tasks) => (tasks.length ? `<ul class="confirm-list">${tasks.map((task) => `<li>${escapeHtml(task.name)}</li>`).join("")}</ul>` : "");
+    const timeCell = (value) => escapeHtml(formatTimeForDisplay(value || ""));
+    const planTimeHtml = `<table class="gpt-plan-times" style="width:100%;text-align:left"><thead><tr><th>項目</th><th>変更前</th><th>変更後</th></tr></thead><tbody>${
+      preview.planTimeChanges.map((change) => `<tr><td>${change.label}</td><td>${timeCell(change.before)}</td><td>${
+        change.after && change.after !== change.before ? `<strong>${timeCell(change.after)}</strong>` : "変更なし"
+      }</td></tr>`).join("")
+    }</tbody></table>`;
     const keptHtml = analysis.keptTasks.length
       ? `<ul class="confirm-list">${analysis.keptTasks.map((task) => `<li>${escapeHtml(task.name)}${task.matched ? "（GPTの予定と同じタスクとして取込済み扱い）" : ""}</li>`).join("")}</ul>`
       : "";
     previewHtml = `
       <p class="helper">${escapeHtml(formatHomeDateHeading(preview.targetDateKey))}${preview.isToday ? "（当日）" : ""} の学習予定を取り込みます。まだ登録していません。</p>
       ${preview.alreadyImported ? '<p class="helper">※ 同じ importId を取込済みです。再取込すると未着手タスクの手動修正は上書きされます。</p>' : ""}
+      ${section("基本予定時刻", planTimeHtml)}
       ${section("新規登録するタスク", listOf(rowsOf("new")))}
       ${section("更新するタスク（未着手）", listOf(rowsOf("update")))}
       ${section("保持する実績付きタスク（変更しません）", keptHtml)}
@@ -12787,6 +12832,7 @@ function bindGptImportEvents() {
       return;
     }
     if (JSON.stringify(current.plan.analysis) !== JSON.stringify(preview.analysis)
+      || JSON.stringify(current.plan.planTimeChanges) !== JSON.stringify(preview.planTimeChanges)
       || current.plan.targetDateKey !== preview.targetDateKey) {
       gptImportPanel = { ...gptImportPanel, preview: current.plan, choices: {}, error: "状況が変わったため確認内容を更新しました。内容を確認して、もう一度登録してください。" };
       renderPlanning();
