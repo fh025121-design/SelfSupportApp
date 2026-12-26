@@ -12460,8 +12460,17 @@ function parseGptPlanTimes(raw) {
   const values = {};
   if (raw === undefined || raw === null) return { values };
   if (typeof raw !== "object" || Array.isArray(raw)) return { error: "planTimes はオブジェクトで指定してください。" };
+  // Tolerate case/underscore variants (e.g. "wake_up", "studystart"); reject unknown keys instead of silently dropping them.
+  const canonical = new Map(GPT_PLAN_TIME_FIELDS.map(({ key }) => [key.toLowerCase(), key]));
+  const seen = {};
+  for (const rawKey of Object.keys(raw)) {
+    const key = canonical.get(rawKey.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    if (!key) return { error: `planTimes に未対応の項目「${rawKey}」があります。使用できるのは wakeUp / departure / returnHome / studyStart です。` };
+    if (key in seen) return { error: `planTimes.${key} が重複して指定されています。` };
+    seen[key] = raw[rawKey];
+  }
   for (const { key } of GPT_PLAN_TIME_FIELDS) {
-    const value = raw[key];
+    const value = seen[key];
     if (value === undefined || value === null || value === "") continue;
     const normalized = normalizeGptPlannedStartTime(value);
     if (!normalized) return { error: `planTimes.${key} は HH:MM 形式（24時間表記）にしてください。` };
@@ -12746,7 +12755,7 @@ function renderGptImportPanel() {
     const timeCell = (value) => escapeHtml(formatTimeForDisplay(value || ""));
     const planTimeHtml = `<table class="gpt-plan-times" style="width:100%;text-align:left"><thead><tr><th>項目</th><th>変更前</th><th>変更後</th></tr></thead><tbody>${
       preview.planTimeChanges.map((change) => `<tr><td>${change.label}</td><td>${timeCell(change.before)}</td><td>${
-        change.after && change.after !== change.before ? `<strong>${timeCell(change.after)}</strong>` : "変更なし"
+        !change.after ? "JSON指定なし（変更しません）" : (change.after !== change.before ? `<strong>${timeCell(change.after)}</strong>` : "変更なし")
       }</td></tr>`).join("")
     }</tbody></table>`;
     const keptHtml = analysis.keptTasks.length
