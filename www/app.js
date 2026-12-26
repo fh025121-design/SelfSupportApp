@@ -4329,6 +4329,351 @@ function buildDayEndCompactExtraReportLines(dateKey = state.dateKey) {
   return lines;
 }
 
+const GPT_DAILY_RESULTS_SCHEMA = "selfsupport-daily-results";
+const GPT_DAILY_RESULTS_NOTES = [
+  "status: completed=完了, incomplete=対象だが未完了, not_recorded=記録なし(打刻漏れ・未実施の区別不能), not_applicable=対象外, deferred/discarded=見直しで先送り/破棄",
+  "task.actual.studySeconds は学習時間(中断中を含まない)。segments は開始/再開から中断/完了までの各実施区間。",
+  "interruptions[].gapSeconds は中断から再開までの経過時間で、休憩とは限らない(他のタスクを含む)。休憩は個別記録されない。",
+  "予定題数・実績題数はアプリに記録がないため出力しない(題数はタスク名に含まれる場合がある)。",
+  "時刻は Asia/Tokyo。null は未記録を表し、推測で補完していない。"
+];
+
+function formatJstIsoFromMs(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return `${new Date(value + 9 * 3600000).toISOString().slice(0, 19)}+09:00`;
+}
+
+function buildGptTaskSegments(events, isRunning) {
+  const segments = [];
+  const toSegment = (startMs, endMs, endReason, note) => ({
+    start: formatJstIsoFromMs(startMs),
+    end: formatJstIsoFromMs(endMs),
+    durationSeconds: startMs && endMs ? Math.max(0, Math.round((endMs - startMs) / 1000)) : null,
+    endReason,
+    ...(note ? { note } : {})
+  });
+  let openStartMs = 0;
+  events.forEach((event) => {
+    const type = event.type;
+    const ms = event.occurredAtMs;
+    if (type === HISTORY_EVENT_TYPE_TASK_STARTED || type === HISTORY_EVENT_TYPE_TASK_RESUMED) {
+      if (openStartMs) segments.push(toSegment(openStartMs, 0, "end_not_recorded"));
+      openStartMs = ms;
+      return;
+    }
+    const reason = type === HISTORY_EVENT_TYPE_TASK_COMPLETED ? "completed" : "paused";
+    if (openStartMs) {
+      segments.push(toSegment(openStartMs, ms, reason));
+      openStartMs = 0;
+    } else {
+      segments.push(toSegment(0, ms, reason, "start_not_recorded"));
+    }
+  });
+  if (openStartMs) segments.push(toSegment(openStartMs, 0, isRunning ? "in_progress" : "end_not_recorded"));
+  return segments;
+}
+
+function buildGptTaskInterruptions(events) {
+  const out = [];
+  let pausedMs = 0;
+  events.forEach((event) => {
+    if (event.type === HISTORY_EVENT_TYPE_TASK_PAUSED) {
+      if (pausedMs) out.push({ pausedAt: formatJstIsoFromMs(pausedMs), resumedAt: null, gapSeconds: null });
+      pausedMs = event.occurredAtMs;
+    } else if (event.type === HISTORY_EVENT_TYPE_TASK_RESUMED && pausedMs) {
+      out.push({
+        pausedAt: formatJstIsoFromMs(pausedMs),
+        resumedAt: formatJstIsoFromMs(event.occurredAtMs),
+        gapSeconds: Math.max(0, Math.round((event.occurredAtMs - pausedMs) / 1000))
+      });
+      pausedMs = 0;
+    } else if (event.type === HISTORY_EVENT_TYPE_TASK_COMPLETED) {
+      pausedMs = 0;
+    }
+  });
+  if (pausedMs) out.push({ pausedAt: formatJstIsoFromMs(pausedMs), resumedAt: null, gapSeconds: null });
+  return out;
+}
+
+function buildGptCheckResult(status, ms, extra = {}) {
+  const at = formatJstIsoFromMs(ms);
+  return { status, completedAt: at, completedTime: at ? at.slice(11, 16) : null, ...extra };
+}
+
+function buildGptDailyResultsExport(dateKey = getCompletionHistoryTargetDateKey()) {
+  const targetDateKey = normalizeTaskDateKey(dateKey) || getTodayKeyJst();
+  const todayKey = getTodayKeyJst();
+  const isToday = targetDateKey === todayKey;
+  const weekdayKey = getWeekdayKeyByDateKey(targetDateKey);
+
+  const liveTasks = getTasksForDate(targetDateKey);
+  const snapshot = getSavedPastTasksForDate(targetDateKey);
+  const tasks = liveTasks.length > 0 || !snapshot ? liveTasks : snapshot.tasks;
+  const planTimes = targetDateKey === normalizeTaskDateKey(state.dateKey) ? state.planTimes : (snapshot?.planTimes || null);
+
+  const rawEvents = Array.isArray(state.historyEventsByDate?.[targetDateKey]) ? state.historyEventsByDate[targetDateKey] : [];
+  const events = rawEvents
+    .map((event) => normalizeHistoryEvent(event, targetDateKey))
+    .filter((event) => event && HISTORY_EVENT_TYPES.has(event.type))
+    .sort((a, b) => a.occurredAtMs - b.occurredAtMs);
+  const firstEventOf = (type) => events.find((event) => event.type === type) || null;
+
+  const eventsByTask = new Map();
+  events.filter((event) => isTaskHistoryEventType(event.type)).forEach((event) => {
+    const key = event.taskId ? `id:${event.taskId}` : `name:${event.taskNameSnapshot}`;
+    if (!eventsByTask.has(key)) eventsByTask.set(key, []);
+    eventsByTask.get(key).push(event);
+  });
+
+  const taskStatusOf = (task, segments, isRunning) => {
+    if (task.status === "done") return "completed";
+    if (task.status === "deferred") return "deferred";
+    if (task.status === "discarded") return "discarded";
+    if (isRunning) return "in_progress";
+    if (task.status === "paused" || segments.length > 0 || Number(task.actualSeconds) > 0) return "interrupted";
+    return "not_started";
+  };
+  const kindOf = (task) => {
+    if (isTomorrowPrepFinalCheckTask(task)) return "final_check";
+    if (task.homeworkId) return "homework";
+    if (task.recurringPlanId) return "recurring";
+    return "study";
+  };
+
+  const usedKeys = new Set();
+  const taskEntries = tasks.map((task) => {
+    const key = `id:${task.id}`;
+    usedKeys.add(key);
+    const taskEvents = eventsByTask.get(key) || [];
+    const isRunning = state.running.taskId === task.id && !state.running.isPaused;
+    const segments = buildGptTaskSegments(taskEvents, isRunning);
+    const hasActual = typeof task.actualSeconds === "number";
+    return {
+      taskId: task.id,
+      name: task.name,
+      content: task.content || null,
+      kind: kindOf(task),
+      recurringPlanId: task.recurringPlanId || null,
+      homeworkId: task.homeworkId || null,
+      status: taskStatusOf(task, segments, isRunning),
+      plan: {
+        minutes: task.plannedMinutes,
+        startTime: task.plannedStartTime || null,
+        endTime: null
+      },
+      actual: {
+        studySeconds: isRunning ? getRunningElapsedSeconds() : (hasActual ? task.actualSeconds : null),
+        segments,
+        interruptions: buildGptTaskInterruptions(taskEvents)
+      },
+      closeAction: task.closeAction || null,
+      memo: task.memo || null
+    };
+  });
+  eventsByTask.forEach((taskEvents, key) => {
+    if (usedKeys.has(key)) return;
+    const segments = buildGptTaskSegments(taskEvents, false);
+    taskEntries.push({
+      taskId: taskEvents[0].taskId || null,
+      name: taskEvents[0].taskNameSnapshot || null,
+      content: null,
+      kind: "unknown",
+      recurringPlanId: null,
+      homeworkId: null,
+      status: taskEvents.some((event) => event.type === HISTORY_EVENT_TYPE_TASK_COMPLETED) ? "completed" : "interrupted",
+      plan: null,
+      actual: { studySeconds: null, segments, interruptions: buildGptTaskInterruptions(taskEvents) },
+      closeAction: null,
+      memo: null,
+      note: "タスク定義が現在のデータに存在しないため、操作履歴のみ"
+    });
+  });
+
+  const byKind = {};
+  taskEntries.forEach((entry) => {
+    const bucket = byKind[entry.kind] || (byKind[entry.kind] = { count: 0, completed: 0, plannedMinutes: 0, actualSeconds: 0 });
+    bucket.count += 1;
+    if (entry.status === "completed") bucket.completed += 1;
+    bucket.plannedMinutes += entry.plan?.minutes || 0;
+    bucket.actualSeconds += entry.actual.studySeconds || 0;
+  });
+
+  const timing = (kind) => {
+    const entry = state.checkTimingByDate?.[targetDateKey]?.[kind];
+    if (!entry) return {};
+    return {
+      startedAt: formatJstIsoFromMs(entry.startedAtMs),
+      durationSeconds: Number(entry.durationMs) > 0 ? Math.round(Number(entry.durationMs) / 1000) : null
+    };
+  };
+
+  const medicine = (type, dose) => {
+    const event = firstEventOf(type);
+    if (event) return buildGptCheckResult("completed", event.occurredAtMs);
+    const reminder = state.medicineReminder;
+    if (reminder && normalizeTaskDateKey(reminder.dateKey) === targetDateKey) {
+      if (dose?.done) {
+        const time = /^\d{1,2}:\d{2}$/.test(String(dose.doneAt || "")) ? String(dose.doneAt).padStart(5, "0") : null;
+        return { status: "completed", completedAt: null, completedTime: time };
+      }
+      return { status: "incomplete", completedAt: null, completedTime: null };
+    }
+    return { status: "not_recorded", completedAt: null, completedTime: null };
+  };
+
+  const departureEvent = firstEventOf(HISTORY_EVENT_TYPE_CHECK_DEPARTURE_COMPLETED);
+  const departureState = state.departureCheck;
+  const departureStateIsTarget = departureState && normalizeTaskDateKey(departureState.dateKey) === targetDateKey;
+  let departure;
+  if (planTimes && planTimes.departure === "none") {
+    departure = { status: "not_applicable", completedAt: null, completedTime: null };
+  } else if (departureEvent) {
+    departure = buildGptCheckResult("completed", departureEvent.occurredAtMs);
+  } else if (departureStateIsTarget) {
+    departure = departureState.done
+      ? buildGptCheckResult("completed", departureState.completedAtMs)
+      : {
+        status: "incomplete",
+        completedAt: null,
+        completedTime: null,
+        progress: { completedItems: departureState.completedIndices.length, totalItems: DEPARTURE_CHECK_ITEMS.length }
+      };
+  } else {
+    departure = { status: "not_recorded", completedAt: null, completedTime: null };
+  }
+  Object.assign(departure, timing("departureCheck"));
+
+  const returnEvent = firstEventOf(HISTORY_EVENT_TYPE_CHECK_RETURN_COMPLETED);
+  const returnState = state.returnCheck;
+  const returnAnswers = returnState?.answers || {};
+  let returnCheck;
+  if (planTimes && planTimes.returnHome === "none") {
+    returnCheck = { status: "not_applicable", completedAt: null, completedTime: null };
+  } else if (returnEvent) {
+    returnCheck = buildGptCheckResult("completed", returnEvent.occurredAtMs);
+  } else if (isToday && returnState) {
+    returnCheck = returnState.done
+      ? buildGptCheckResult("completed", returnState.completedAtMs)
+      : { status: "incomplete", completedAt: null, completedTime: null };
+  } else {
+    returnCheck = { status: "not_recorded", completedAt: null, completedTime: null };
+  }
+  if (isToday && returnState) {
+    returnCheck.answers = {
+      homeworkStatus: returnAnswers.homeworkStatus || null,
+      printStatus: returnAnswers.printStatus || null,
+      trouble: returnAnswers.trouble || null,
+      reply: returnAnswers.reply || null,
+      delayReason: returnAnswers.delayReason || null,
+      clubActivityDay: returnAnswers.clubActivityDay || null
+    };
+  }
+  Object.assign(returnCheck, timing("returnCheck"));
+
+  const clubEvent = firstEventOf(HISTORY_EVENT_TYPE_CLUB_AFTER_CHECK_COMPLETED);
+  const clubState = state.clubAfterCheck;
+  let clubAfter;
+  if (clubEvent) {
+    clubAfter = buildGptCheckResult("completed", clubEvent.occurredAtMs);
+  } else if (clubState && normalizeTaskDateKey(clubState.dateKey) === targetDateKey) {
+    if (!clubState.wasClubDay) clubAfter = { status: "not_applicable", completedAt: null, completedTime: null };
+    else if (clubState.done) clubAfter = buildGptCheckResult("completed", clubState.completedAtMs);
+    else clubAfter = { status: "incomplete", completedAt: null, completedTime: null };
+  } else {
+    clubAfter = { status: "not_recorded", completedAt: null, completedTime: null };
+  }
+
+  const nextDateKey = getTomorrowPrepTargetDateKey(targetDateKey);
+  const prepMap = getTomorrowPrepCheckMap(nextDateKey);
+  const prepTask = taskEntries.find((entry) => entry.name === TOMORROW_PREP_FINAL_CHECK_TASK_NAME);
+  const subjectStates = Object.keys(prepMap)
+    .filter((key) => /^subject:/.test(key))
+    .map((key) => getTomorrowPrepItemState(prepMap, key));
+  const hasPrepData = Object.keys(prepMap).length > 0;
+  const tomorrowPrep = {
+    forDate: nextDateKey,
+    status: prepTask ? prepTask.status : (hasPrepData ? "incomplete" : "not_recorded"),
+    medicineChecked: Object.prototype.hasOwnProperty.call(prepMap, "medicine") ? Boolean(prepMap.medicine) : null,
+    calendarChecked: Object.prototype.hasOwnProperty.call(prepMap, "calendarCheck") ? Boolean(prepMap.calendarCheck) : null,
+    clubActivity: String(prepMap.clubActivity || "") || null,
+    schoolPrepItems: {
+      done: subjectStates.filter((value) => value === "done").length,
+      notNeeded: subjectStates.filter((value) => value === "not-needed").length,
+      pending: subjectStates.filter((value) => value === "pending").length
+    },
+    ...(() => {
+      const entry = state.checkTimingByDate?.[nextDateKey]?.tomorrowPrep;
+      return entry ? { durationSeconds: Number(entry.durationMs) > 0 ? Math.round(Number(entry.durationMs) / 1000) : null } : {};
+    })()
+  };
+
+  const homeworkById = new Map();
+  const ensureHomework = (id, name, deadlineDate) => {
+    if (!homeworkById.has(id)) {
+      homeworkById.set(id, { homeworkId: id, name, deadlineDate: deadlineDate || null, completed: false, completedAt: null, itemsCompletedOnDate: [] });
+    }
+    return homeworkById.get(id);
+  };
+  const addHomeworkItems = (entry, itemEvents) => {
+    (Array.isArray(itemEvents) ? itemEvents : [])
+      .map((item) => normalizeHomeworkCompletionHistoryItemEvent(item, targetDateKey))
+      .filter((item) => item && item.dateKey === targetDateKey)
+      .forEach((item) => entry.itemsCompletedOnDate.push({ label: item.itemLabelSnapshot, completedAt: formatJstIsoFromMs(item.completedAtMs) }));
+  };
+  (Array.isArray(state.homeworkTasks) ? state.homeworkTasks : []).filter(Boolean).forEach((item) => {
+    const entry = ensureHomework(String(item.id || ""), String(item.name || ""), item.deadlineDate);
+    entry.completed = Boolean(item.done);
+    entry.completedAt = item.done ? formatJstIsoFromMs(item.completedAtMs) : null;
+    addHomeworkItems(entry, item.submissionItemCompletionEvents);
+  });
+  const historyRecords = normalizeHomeworkCompletionHistoryByDate(state.homeworkCompletionHistoryByDate, targetDateKey)[targetDateKey] || [];
+  historyRecords.forEach((record) => {
+    const entry = ensureHomework(String(record.homeworkId || ""), String(record.homeworkName || ""), record.deadlineDate);
+    entry.completed = true;
+    entry.completedAt = formatJstIsoFromMs(record.completedAtMs);
+    if (entry.itemsCompletedOnDate.length === 0) addHomeworkItems(entry, record.itemEvents);
+  });
+  const homework = Array.from(homeworkById.values())
+    .filter((entry) => !entry.completed || entry.itemsCompletedOnDate.length > 0 || (entry.completedAt && entry.completedAt.slice(0, 10) === targetDateKey));
+
+  const recurring = state.recurringPlans
+    .filter((plan) => isRecurringPlanForWeekday(plan, weekdayKey))
+    .map((plan) => {
+      const task = taskEntries.find((entry) => entry.recurringPlanId === plan.id);
+      return { planId: plan.id, name: plan.name, taskCreated: Boolean(task), status: task ? task.status : "not_recorded" };
+    });
+
+  return {
+    schema: GPT_DAILY_RESULTS_SCHEMA,
+    version: 1,
+    generatedAt: formatJstIsoFromMs(Date.now()),
+    timezone: "Asia/Tokyo",
+    targetDate: targetDateKey,
+    weekday: { key: weekdayKey, label: RECURRING_DAY_LABELS[weekdayKey] || "" },
+    isToday,
+    dayClosed: isToday ? Boolean(state.dayClosed) : null,
+    planTimes: planTimes
+      ? { wakeUp: planTimes.wakeUp || null, departure: planTimes.departure || null, returnHome: planTimes.returnHome || null, studyStart: planTimes.studyStart || null }
+      : null,
+    summary: { byKind },
+    tasks: taskEntries,
+    lifeChecks: {
+      medicine: {
+        blue: medicine(HISTORY_EVENT_TYPE_MEDICINE_BLUE_COMPLETED, state.medicineReminder?.blue),
+        red: medicine(HISTORY_EVENT_TYPE_MEDICINE_RED_COMPLETED, state.medicineReminder?.red)
+      },
+      departureCheck: departure,
+      returnCheck,
+      clubAfterCheck: clubAfter,
+      tomorrowPrep
+    },
+    homework,
+    recurringPlans: recurring,
+    notes: GPT_DAILY_RESULTS_NOTES
+  };
+}
+
 function buildCompletionHistoryCopyText(entries, homeworkEntries) {
   const dateKey = getCompletionHistoryTargetDateKey();
   const dateMatch = String(dateKey || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -4464,6 +4809,8 @@ function renderCompletionHistory() {
     ${homeworkRowsHtml}
     <div class="btn-row compact-stack"><button id="copyCompletionHistoryBtn" class="btn-main" type="button">履歴をコピー</button></div>
     <p id="completionHistoryCopyMsg" class="helper" aria-live="polite"></p>
+        <div class="btn-row compact-stack"><button id="copyGptDailyResultsBtn" class="btn-sub" type="button">GPT連携用実績をコピー</button></div>
+        <p id="gptDailyResultsCopyMsg" class="helper" aria-live="polite"></p>
     <div class="btn-row compact-stack"><button id="finishTodayBtn" class="btn-danger" type="button">今日は終了</button></div>
   `);
 
@@ -4557,6 +4904,19 @@ function renderCompletionHistory() {
   };
 
   document.getElementById("copyCompletionHistoryBtn")?.addEventListener("click", handleCopyCompletionHistory);
+  document.getElementById("copyGptDailyResultsBtn")?.addEventListener("click", async () => {
+    const msgEl = document.getElementById("gptDailyResultsCopyMsg");
+    let text;
+    try {
+      text = JSON.stringify(buildGptDailyResultsExport(), null, 2);
+    } catch (error) {
+      console.error("buildGptDailyResultsExport failed", error);
+      if (msgEl) msgEl.textContent = "実績データの作成に失敗しました";
+      return;
+    }
+    const ok = await copyToClipboard(text);
+    if (msgEl) msgEl.textContent = ok ? "✅ GPT連携用実績をコピーしました。GPTの自己管理チャットに貼り付けてください" : "コピーに失敗しました";
+  });
 
   document.getElementById("finishTodayBtn")?.addEventListener("click", () => {
     setResultTargetDateKey(getCompletionHistoryTargetDateKey());
